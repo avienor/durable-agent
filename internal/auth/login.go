@@ -39,11 +39,11 @@ const (
 // Tokens is what a sign-in grants.
 type Tokens struct {
 	// ClientID is the client OpenAI issued at registration. Refreshing needs it.
-	ClientID string
-	Access   string
-	Refresh  string
-	IDToken  string
-	Expires  time.Time
+	ClientID string    `json:"client_id"`
+	Access   string    `json:"access_token"`
+	Refresh  string    `json:"refresh_token"`
+	IDToken  string    `json:"id_token"`
+	Expires  time.Time `json:"expires"`
 }
 
 // NewHostID returns a new ext_agent_host_id, which identifies this installation
