@@ -1,0 +1,230 @@
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"uuid"
+)
+
+// Endpoints and fixed values of "Sign in with ChatGPT" for open-source apps:
+// https://developers.openai.com/siwc/token-sharing-open-source/sign-in
+const (
+	authorizeURL = "https://auth.openai.com/api/accounts/authorize"
+	tokenURL     = "https://auth.openai.com/api/accounts/oauth/token"
+
+	// The docs require a loopback redirect on 127.0.0.1, never "localhost".
+	callbackAddr = "127.0.0.1:1455"
+	callbackPath = "/auth/callback"
+
+	// registrationClientID asks OpenAI to register a new client for this user.
+	// The callback returns the client ID it issued, which every later request uses.
+	registrationClientID = "dynamic_agent_client"
+
+	resource = "https://api.openai.com/v1"
+	// directScope lets the tokens spend the user's ChatGPT plan on the Responses API.
+	directScope = "chatgpt.tokens.use.direct"
+	scope       = "openid profile email offline_access resource.invoke " + directScope
+)
+
+// Tokens is what a sign-in grants.
+type Tokens struct {
+	// ClientID is the client OpenAI issued at registration. Refreshing needs it.
+	ClientID string
+	Access   string
+	Refresh  string
+	IDToken  string
+	Expires  time.Time
+}
+
+// NewHostID returns a new ext_agent_host_id, which identifies this installation
+// to OpenAI. Generate it once, store it, and reuse it for every sign-in.
+func NewHostID() string {
+	return "urn:uuid:" + uuid.NewV4().String()
+}
+
+// LoginOptions configures Login.
+type LoginOptions struct {
+	HostID string
+	// AgentName is shown to the user on OpenAI's consent screen.
+	AgentName string
+	// OpenURL shows the user the authorization URL, for example by opening a browser.
+	OpenURL func(url string)
+}
+
+// Login signs the user in with ChatGPT. It waits for the browser to return to
+// a local callback server, then exchanges the authorization code for tokens.
+// It waits until the user finishes or ctx is cancelled.
+func Login(ctx context.Context, opts LoginOptions) (Tokens, error) {
+	return login(ctx, opts, callbackAddr, tokenURL)
+}
+
+// login is Login with the callback address and token endpoint as parameters,
+// so tests can run it against fakes.
+func login(ctx context.Context, opts LoginOptions, addr, tokenURL string) (Tokens, error) {
+	// Listen before the browser opens, so the callback has somewhere to land.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return Tokens{}, fmt.Errorf("listen for the sign-in callback (is another login running?): %w", err)
+	}
+	redirectURI := "http://" + ln.Addr().String() + callbackPath
+
+	verifier := newVerifier()
+	state := rand.Text()
+	results := make(chan callbackResult, 1)
+	srv := &http.Server{Handler: callbackHandler(state, results)}
+	go srv.Serve(ln)
+	defer srv.Close()
+
+	opts.OpenURL(authorizationURL(opts, redirectURI, state, challengeFor(verifier)))
+
+	var res callbackResult
+	select {
+	case res = <-results:
+	case <-ctx.Done():
+		return Tokens{}, ctx.Err()
+	}
+	if res.err != nil {
+		return Tokens{}, res.err
+	}
+	return exchangeCode(ctx, tokenURL, res.clientID, res.code, verifier, redirectURI)
+}
+
+func authorizationURL(opts LoginOptions, redirectURI, state, challenge string) string {
+	q := url.Values{
+		"client_id":             {registrationClientID},
+		"agent_name_hint":       {opts.AgentName},
+		"ext_agent_host_id":     {opts.HostID},
+		"response_type":         {"code"},
+		"redirect_uri":          {redirectURI},
+		"scope":                 {scope},
+		"resource":              {resource},
+		"state":                 {state},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		// The nonce protects the ID token, which Iona does not use to identify
+		// the user yet, but the docs ask for a fresh one on every attempt.
+		"nonce": {rand.Text()},
+	}
+	return authorizeURL + "?" + q.Encode()
+}
+
+// callbackResult is what the browser brought back to the callback server.
+type callbackResult struct {
+	code     string
+	clientID string
+	err      error
+}
+
+// callbackHandler serves the redirect from OpenAI and sends the first result
+// for this login attempt to results.
+func callbackHandler(state string, results chan<- callbackResult) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+callbackPath, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		// A different state belongs to another login attempt, or to someone
+		// forging a callback. Reject it and keep waiting for ours.
+		if q.Get("state") != state {
+			http.Error(w, "This sign-in link is out of date. Start the login again.", http.StatusBadRequest)
+			return
+		}
+
+		var res callbackResult
+		switch {
+		case q.Get("error") != "":
+			res.err = fmt.Errorf("sign-in was not completed: %s", q.Get("error"))
+		case q.Get("code") == "":
+			res.err = errors.New("sign-in callback has no authorization code")
+		case q.Get("client_id") == "":
+			res.err = errors.New("sign-in callback has no issued client ID, so registration did not complete")
+		default:
+			res = callbackResult{code: q.Get("code"), clientID: q.Get("client_id")}
+		}
+		if res.err != nil {
+			http.Error(w, res.err.Error(), http.StatusBadRequest)
+		} else {
+			fmt.Fprintln(w, "Signed in to Iona. You can close this window.")
+		}
+
+		select {
+		case results <- res:
+		default: // a result for this attempt was already sent
+		}
+	})
+	return mux
+}
+
+func exchangeCode(ctx context.Context, tokenURL, clientID, code, verifier, redirectURI string) (Tokens, error) {
+	tr, err := requestToken(ctx, tokenURL, url.Values{
+		"grant_type":    {"authorization_code"},
+		"client_id":     {clientID},
+		"code":          {code},
+		"code_verifier": {verifier},
+		"redirect_uri":  {redirectURI},
+		"resource":      {resource},
+	})
+	if err != nil {
+		return Tokens{}, err
+	}
+	return tr.tokens(clientID, time.Now())
+}
+
+// tokenResponse is the token endpoint's JSON reply.
+type tokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	IDToken      string `json:"id_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	Scope        string `json:"scope"`
+}
+
+func requestToken(ctx context.Context, tokenURL string, form url.Values) (tokenResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return tokenResponse{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return tokenResponse{}, fmt.Errorf("token request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return tokenResponse{}, fmt.Errorf("token request failed (%s): %s", resp.Status, body)
+	}
+
+	var tr tokenResponse
+	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
+		return tokenResponse{}, fmt.Errorf("decode token response: %w", err)
+	}
+	return tr, nil
+}
+
+func (tr tokenResponse) tokens(clientID string, now time.Time) (Tokens, error) {
+	if tr.AccessToken == "" || tr.RefreshToken == "" || tr.ExpiresIn <= 0 {
+		return Tokens{}, errors.New("token response is missing access_token, refresh_token or expires_in")
+	}
+	// Signing in does not by itself grant plan usage; the user must allow it too.
+	if !slices.Contains(strings.Fields(tr.Scope), directScope) {
+		return Tokens{}, fmt.Errorf("ChatGPT plan usage was not granted (scope %q has no %s)", tr.Scope, directScope)
+	}
+	return Tokens{
+		ClientID: clientID,
+		Access:   tr.AccessToken,
+		Refresh:  tr.RefreshToken,
+		IDToken:  tr.IDToken,
+		Expires:  now.Add(time.Duration(tr.ExpiresIn) * time.Second),
+	}, nil
+}
