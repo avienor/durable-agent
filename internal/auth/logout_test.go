@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -113,5 +114,25 @@ func TestLogoutSignedOut(t *testing.T) {
 	err := NewStore(t.TempDir()).logout(t.Context(), "http://127.0.0.1:1/unreachable")
 	if !errors.Is(err, ErrSignedOut) {
 		t.Errorf("logout() error = %v, want ErrSignedOut", err)
+	}
+}
+
+func TestLogoutReportsFailedCleanup(t *testing.T) {
+	// auth.json without its client-id, in a directory where it cannot be deleted.
+	s := NewStore(t.TempDir())
+	if err := s.saveTokens(Tokens{Refresh: "rt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.withLock(t.Context(), func() error { return nil }); err != nil { // creates auth.lock
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(s.dir, 0o700) })
+
+	err := s.logout(t.Context(), "http://127.0.0.1:1/unreachable")
+	if err == nil || errors.Is(err, ErrSignedOut) {
+		t.Errorf("logout() error = %v, want the failed deletion, not ErrSignedOut", err)
 	}
 }

@@ -58,40 +58,75 @@ func NewHostID() string {
 	return "urn:uuid:" + uuid.NewV4().String()
 }
 
-// LoginOptions configures Login.
+// LoginOptions configures Store.Login.
 type LoginOptions struct {
-	HostID string
-	// ClientID is the client issued at an earlier sign-in, which OpenAI asks
-	// apps to reuse. Empty registers a new client.
-	ClientID string
 	// AgentName is shown to the user on OpenAI's consent screen when a new
 	// client is registered.
 	AgentName string
 	// OpenURL shows the user the authorization URL, for example by opening a browser.
 	OpenURL func(url string)
+
+	// Store.Login fills these in from the store.
+	hostID string
+	// clientID is the client issued at an earlier sign-in, which OpenAI asks
+	// apps to reuse. Empty registers a new client.
+	clientID string
 }
 
-// Login signs the user in with ChatGPT. It waits for the browser to return to
-// a local callback server, then exchanges the authorization code for tokens.
-// It waits until the user finishes or ctx is cancelled.
-func Login(ctx context.Context, opts LoginOptions) (Tokens, error) {
-	return login(ctx, opts, callbackAddr, tokenURL)
+// Login signs the user in with ChatGPT and stores the tokens. It waits for
+// the browser to return to a local callback server, then exchanges the
+// authorization code for tokens. It waits until the user finishes or ctx is
+// cancelled.
+//
+// It reuses the stored client and registers a new one only when there is
+// none. A newly issued client ID is stored even if the sign-in then fails,
+// so the next attempt reuses it instead of registering yet another client.
+func (s Store) Login(ctx context.Context, opts LoginOptions) error {
+	return s.login(ctx, opts, callbackAddr, tokenURL)
 }
 
 // login is Login with the callback address and token endpoint as parameters,
 // so tests can run it against fakes.
-func login(ctx context.Context, opts LoginOptions, addr, tokenURL string) (Tokens, error) {
+func (s Store) login(ctx context.Context, opts LoginOptions, addr, tokenURL string) error {
+	var err error
+	if opts.hostID, err = s.HostID(); err != nil {
+		return err
+	}
+	if opts.clientID, err = s.ClientID(); err != nil {
+		return err
+	}
+
+	issued, t, signInErr := signIn(ctx, opts, addr, tokenURL)
+	// Store under the lock, so a refresh or logout in another process cannot
+	// overwrite or delete what this sign-in stores.
+	return s.withLock(ctx, func() error {
+		if issued != "" && issued != opts.clientID {
+			if err := s.write("client-id", []byte(issued+"\n")); err != nil {
+				return errors.Join(signInErr, err)
+			}
+		}
+		if signInErr != nil {
+			return signInErr
+		}
+		return s.saveTokens(t)
+	})
+}
+
+// signIn runs one browser sign-in. issued is the client it signed in with,
+// known as soon as the callback arrives, so it is set even when exchanging
+// the code fails afterwards.
+func signIn(ctx context.Context, opts LoginOptions, addr, tokenURL string) (issued string, t Tokens, err error) {
 	// Listen before the browser opens, so the callback has somewhere to land.
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
-		return Tokens{}, fmt.Errorf("listen for the sign-in callback (is another login running?): %w", err)
+		return "", Tokens{}, fmt.Errorf("listen for the sign-in callback (is another login running?): %w", err)
 	}
 	redirectURI := "http://" + ln.Addr().String() + callbackPath
 
 	verifier := newVerifier()
 	state := rand.Text()
 	results := make(chan callbackResult, 1)
-	srv := &http.Server{Handler: callbackHandler(state, opts.ClientID, results)}
+	srv := &http.Server{Handler: callbackHandler(state, opts.clientID, results)}
 	go srv.Serve(ln)
 	defer srv.Close()
 
@@ -101,17 +136,18 @@ func login(ctx context.Context, opts LoginOptions, addr, tokenURL string) (Token
 	select {
 	case res = <-results:
 	case <-ctx.Done():
-		return Tokens{}, ctx.Err()
+		return "", Tokens{}, ctx.Err()
 	}
 	if res.err != nil {
-		return Tokens{}, res.err
+		return "", Tokens{}, res.err
 	}
-	return exchangeCode(ctx, tokenURL, res.clientID, res.code, verifier, redirectURI)
+	t, err = exchangeCode(ctx, tokenURL, res.clientID, res.code, verifier, redirectURI)
+	return res.clientID, t, err
 }
 
 func authorizationURL(opts LoginOptions, redirectURI, state, challenge string) string {
 	q := url.Values{
-		"ext_agent_host_id":     {opts.HostID},
+		"ext_agent_host_id":     {opts.hostID},
 		"response_type":         {"code"},
 		"redirect_uri":          {redirectURI},
 		"scope":                 {scope},
@@ -123,8 +159,8 @@ func authorizationURL(opts LoginOptions, redirectURI, state, challenge string) s
 		// the user yet, but the docs ask for a fresh one on every attempt.
 		"nonce": {rand.Text()},
 	}
-	if opts.ClientID != "" {
-		q.Set("client_id", opts.ClientID)
+	if opts.clientID != "" {
+		q.Set("client_id", opts.clientID)
 	} else {
 		q.Set("client_id", registrationClientID)
 		q.Set("agent_name_hint", opts.AgentName)

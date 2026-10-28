@@ -31,11 +31,16 @@ func (s Store) Logout(ctx context.Context) error {
 func (s Store) logout(ctx context.Context, revokeURL string) error {
 	// Hold the lock so another process cannot refresh, and so store a new
 	// refresh token, while this one is revoked.
-	return s.withLock(func() error {
+	return s.withLock(ctx, func() error {
 		t, err := s.Tokens()
 		if errors.Is(err, ErrSignedOut) {
 			// auth.json may still exist without its client, so clear it anyway.
-			return errors.Join(err, s.clearTokens())
+			// If that fails, report only the failure: the caller must not
+			// read "already signed out" while tokens are left on disk.
+			if rmErr := s.clearTokens(); rmErr != nil {
+				return rmErr
+			}
+			return err
 		}
 		if err != nil {
 			return err

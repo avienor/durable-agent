@@ -49,26 +49,11 @@ func login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	store := auth.NewStore(dir)
-	hostID, err := store.HostID()
-	if err != nil {
-		return err
-	}
-	clientID, err := store.ClientID()
-	if err != nil {
-		return err
-	}
-
-	tokens, err := auth.Login(ctx, auth.LoginOptions{
-		HostID:    hostID,
-		ClientID:  clientID,
+	err = auth.NewStore(dir).Login(ctx, auth.LoginOptions{
 		AgentName: "Iona",
 		OpenURL:   openBrowser,
 	})
 	if err != nil {
-		return err
-	}
-	if err := store.SaveTokens(tokens); err != nil {
 		return err
 	}
 	fmt.Println("Signed in. Tokens saved to", filepath.Join(dir, "auth.json"))

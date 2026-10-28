@@ -41,7 +41,7 @@ func (s Store) AccessToken(ctx context.Context) (string, error) {
 // tests can run it against a fake.
 func (s Store) accessToken(ctx context.Context, tokenURL string) (string, error) {
 	var access string
-	err := s.withLock(func() error {
+	err := s.withLock(ctx, func() error {
 		// Read under the lock: another process may have refreshed while we waited.
 		t, err := s.Tokens()
 		if err != nil {
@@ -62,7 +62,7 @@ func (s Store) accessToken(ctx context.Context, tokenURL string) (string, error)
 		if err != nil {
 			return err
 		}
-		if err := s.SaveTokens(t); err != nil {
+		if err := s.saveTokens(t); err != nil {
 			return err
 		}
 		access = t.Access
@@ -103,10 +103,17 @@ func (s Store) clearTokens() error {
 	return err
 }
 
+// lockPoll is how often withLock retries a lock another holder has.
+const lockPoll = 50 * time.Millisecond
+
 // withLock runs fn while holding an exclusive flock on auth.lock. The lock
 // belongs to the open file, so it serializes goroutines and processes alike,
 // and the OS releases it when the process exits, even after a crash.
-func (s Store) withLock(fn func() error) error {
+//
+// While another holder has the lock, withLock waits until ctx is done. A
+// blocking flock could not see ctx, and the holder may be slow to finish
+// (logout retries) or never finish (a suspended process).
+func (s Store) withLock(ctx context.Context, fn func() error) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
@@ -115,8 +122,19 @@ func (s Store) withLock(fn func() error) error {
 		return err
 	}
 	defer f.Close() // closing the file releases the lock
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("lock %s: %w", f.Name(), err)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("lock %s: %w", f.Name(), err)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for %s: %w", f.Name(), ctx.Err())
+		case <-time.After(lockPoll):
+		}
 	}
 	return fn()
 }

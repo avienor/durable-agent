@@ -81,13 +81,11 @@ func (s Store) ClientID() (string, error) {
 	return strings.TrimSpace(string(data)), err
 }
 
-// SaveTokens replaces the stored tokens and the client ID they belong to.
-func (s Store) SaveTokens(t Tokens) error {
+// saveTokens replaces the stored tokens. The caller holds the lock. Only
+// login writes client-id, since a refresh never changes the client.
+func (s Store) saveTokens(t Tokens) error {
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
-		return err
-	}
-	if err := s.write("client-id", []byte(t.ClientID+"\n")); err != nil {
 		return err
 	}
 	return s.write("auth.json", append(data, '\n'))

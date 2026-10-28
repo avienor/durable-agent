@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -14,8 +15,8 @@ import (
 
 // signedIn returns a store holding tokens that expire after left.
 func signedIn(t *testing.T, left time.Duration) Store {
-	s := NewStore(t.TempDir())
-	err := s.SaveTokens(Tokens{
+	s := registered(t, "oaiapp_test")
+	err := s.saveTokens(Tokens{
 		ClientID: "oaiapp_test", Access: "old-at", Refresh: "old-rt", IDToken: "old-it",
 		Expires: time.Now().Add(left),
 	})
@@ -137,5 +138,24 @@ func TestAccessTokenRefreshesOnce(t *testing.T) {
 	wg.Wait()
 	if n := requests.Load(); n != 1 {
 		t.Errorf("token endpoint got %d refresh requests, want 1", n)
+	}
+}
+
+func TestAccessTokenStopsWaitingForTheLock(t *testing.T) {
+	s := signedIn(t, time.Hour)
+	// Another process holds the lock and does not let go, as a suspended one would.
+	held, release := make(chan struct{}), make(chan struct{})
+	go NewStore(s.dir).withLock(context.Background(), func() error {
+		close(held)
+		<-release
+		return nil
+	})
+	<-held
+	defer close(release)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := s.accessToken(ctx, "http://127.0.0.1:1/unreachable"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("accessToken() error = %v, want it to stop waiting when ctx is done", err)
 	}
 }
