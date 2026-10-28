@@ -36,6 +36,8 @@ const (
 	scope       = "openid profile email offline_access resource.invoke " + directScope
 )
 
+var errNoPlanUsage = errors.New("ChatGPT plan usage was not granted")
+
 // Tokens is what a sign-in grants.
 type Tokens struct {
 	// ClientID is the client OpenAI issued at registration. Refreshing needs it.
@@ -187,6 +189,26 @@ type tokenResponse struct {
 	Scope        string `json:"scope"`
 }
 
+// tokenClient bounds every token request. AccessToken holds the refresh lock
+// while it waits, so a hung request would block every Iona process.
+var tokenClient = &http.Client{Timeout: 30 * time.Second}
+
+// oauthError is an error reply from the token endpoint, such as
+// {"error": "invalid_grant"}.
+type oauthError struct {
+	Status      string `json:"-"`
+	Code        string `json:"error"`
+	Description string `json:"error_description"`
+}
+
+func (e *oauthError) Error() string {
+	msg := fmt.Sprintf("token request failed (%s): %s", e.Status, e.Code)
+	if e.Description != "" {
+		msg += ": " + e.Description
+	}
+	return msg
+}
+
 func requestToken(ctx context.Context, tokenURL string, form url.Values) (tokenResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -195,14 +217,20 @@ func requestToken(ctx context.Context, tokenURL string, form url.Values) (tokenR
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := tokenClient.Do(req)
 	if err != nil {
 		return tokenResponse{}, fmt.Errorf("token request: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-		return tokenResponse{}, fmt.Errorf("token request failed (%s): %s", resp.Status, body)
+		oe := &oauthError{Status: resp.Status}
+		// A reply without an OAuth error code, such as a proxy's HTML page,
+		// is reported as it is.
+		if json.Unmarshal(body, oe) != nil || oe.Code == "" {
+			return tokenResponse{}, fmt.Errorf("token request failed (%s): %s", resp.Status, body)
+		}
+		return tokenResponse{}, oe
 	}
 
 	var tr tokenResponse
@@ -218,7 +246,7 @@ func (tr tokenResponse) tokens(clientID string, now time.Time) (Tokens, error) {
 	}
 	// Signing in does not by itself grant plan usage; the user must allow it too.
 	if !slices.Contains(strings.Fields(tr.Scope), directScope) {
-		return Tokens{}, fmt.Errorf("ChatGPT plan usage was not granted (scope %q has no %s)", tr.Scope, directScope)
+		return Tokens{}, fmt.Errorf("%w (scope %q has no %s)", errNoPlanUsage, tr.Scope, directScope)
 	}
 	return Tokens{
 		ClientID: clientID,
