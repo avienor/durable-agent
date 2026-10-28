@@ -141,3 +141,52 @@ func TestLoginWithoutPlanUsage(t *testing.T) {
 		t.Errorf("login() error = %v, want one about %s", err, directScope)
 	}
 }
+
+func TestLoginAgain(t *testing.T) {
+	srv, forms := tokenServer(t, grantedReply)
+	var auth url.Values
+	opts := LoginOptions{
+		HostID:    NewHostID(),
+		ClientID:  "oaiapp_saved",
+		AgentName: "Iona",
+		OpenURL: func(rawURL string) {
+			auth = query(t, rawURL)
+			// Signing in again, the callback may leave client_id out.
+			callback(t, auth.Get("redirect_uri"), url.Values{"state": {auth.Get("state")}, "code": {"the-code"}})
+		},
+	}
+
+	tokens, err := login(t.Context(), opts, "127.0.0.1:0", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := auth.Get("client_id"); got != "oaiapp_saved" {
+		t.Errorf("authorization URL client_id = %q, want the saved client", got)
+	}
+	if auth.Has("agent_name_hint") {
+		t.Error("authorization URL has agent_name_hint, which OpenAI wants only at registration")
+	}
+	if got := (<-forms).Get("client_id"); got != "oaiapp_saved" {
+		t.Errorf("token request client_id = %q, want the saved client", got)
+	}
+	if tokens.ClientID != "oaiapp_saved" {
+		t.Errorf("tokens.ClientID = %q, want the saved client", tokens.ClientID)
+	}
+}
+
+func TestLoginAgainRejectsAnotherClient(t *testing.T) {
+	opts := LoginOptions{
+		HostID:   NewHostID(),
+		ClientID: "oaiapp_saved",
+		OpenURL: func(rawURL string) {
+			q := query(t, rawURL)
+			callback(t, q.Get("redirect_uri"), url.Values{
+				"state": {q.Get("state")}, "code": {"the-code"}, "client_id": {"oaiapp_other"},
+			})
+		},
+	}
+	_, err := login(t.Context(), opts, "127.0.0.1:0", "http://127.0.0.1:1/unreachable")
+	if err == nil || !strings.Contains(err.Error(), "oaiapp_other") {
+		t.Errorf("login() error = %v, want one about the other client", err)
+	}
+}

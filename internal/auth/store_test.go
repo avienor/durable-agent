@@ -71,7 +71,9 @@ func TestSaveTokens(t *testing.T) {
 	assertMode(t, dir, fs.ModeDir|0o700)
 	assertMode(t, filepath.Join(dir, "auth.json"), 0o600)
 
-	// The temporary file is renamed away, not left behind.
+	assertMode(t, filepath.Join(dir, "client-id"), 0o600)
+
+	// The temporary files are renamed away, not left behind.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -80,8 +82,8 @@ func TestSaveTokens(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if !slices.Equal(names, []string{"auth.json"}) {
-		t.Errorf("store holds %v, want only auth.json", names)
+	if !slices.Equal(names, []string{"auth.json", "client-id"}) {
+		t.Errorf("store holds %v, want auth.json and client-id", names)
 	}
 }
 

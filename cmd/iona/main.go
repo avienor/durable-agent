@@ -16,7 +16,7 @@ import (
 	"github.com/avienor/iona/internal/home"
 )
 
-const usage = "usage: iona login"
+const usage = "usage: iona login | iona logout"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -37,6 +37,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "login":
 		return login(ctx)
+	case "logout":
+		return logout(ctx)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
 	}
@@ -52,9 +54,14 @@ func login(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	clientID, err := store.ClientID()
+	if err != nil {
+		return err
+	}
 
 	tokens, err := auth.Login(ctx, auth.LoginOptions{
 		HostID:    hostID,
+		ClientID:  clientID,
 		AgentName: "Iona",
 		OpenURL:   openBrowser,
 	})
@@ -65,6 +72,23 @@ func login(ctx context.Context) error {
 		return err
 	}
 	fmt.Println("Signed in. Tokens saved to", filepath.Join(dir, "auth.json"))
+	return nil
+}
+
+func logout(ctx context.Context) error {
+	dir, err := home.Dir()
+	if err != nil {
+		return err
+	}
+	err = auth.NewStore(dir).Logout(ctx)
+	if errors.Is(err, auth.ErrSignedOut) {
+		fmt.Println("Already signed out.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println("Signed out.")
 	return nil
 }
 

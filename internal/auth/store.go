@@ -17,7 +17,9 @@ var ErrSignedOut = errors.New("not signed in; run iona login")
 // Store keeps sign-in state in a directory, normally ~/.iona:
 //
 //	auth.json  the tokens, readable only by the user
+//	client-id  the client OpenAI issued, kept across sign-outs
 //	host-id    the ext_agent_host_id, kept across sign-outs
+//	auth.lock  held while the tokens are refreshed or revoked
 type Store struct {
 	dir string
 }
@@ -59,13 +61,33 @@ func (s Store) Tokens() (Tokens, error) {
 	if err := json.Unmarshal(data, &t); err != nil {
 		return Tokens{}, fmt.Errorf("read auth.json: %w", err)
 	}
+	if t.ClientID, err = s.ClientID(); err != nil {
+		return Tokens{}, err
+	}
+	// Tokens without their client can never be refreshed or revoked.
+	if t.ClientID == "" {
+		return Tokens{}, fmt.Errorf("%w (client-id is missing)", ErrSignedOut)
+	}
 	return t, nil
 }
 
-// SaveTokens replaces the stored tokens.
+// ClientID returns the client OpenAI issued at the last sign-in, or "" if
+// Iona has never signed in.
+func (s Store) ClientID() (string, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, "client-id"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(data)), err
+}
+
+// SaveTokens replaces the stored tokens and the client ID they belong to.
 func (s Store) SaveTokens(t Tokens) error {
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
+		return err
+	}
+	if err := s.write("client-id", []byte(t.ClientID+"\n")); err != nil {
 		return err
 	}
 	return s.write("auth.json", append(data, '\n'))

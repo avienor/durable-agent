@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 const (
 	authorizeURL = "https://auth.openai.com/api/accounts/authorize"
 	tokenURL     = "https://auth.openai.com/api/accounts/oauth/token"
+	revokeURL    = "https://auth.openai.com/api/accounts/oauth/revoke"
 
 	// The docs require a loopback redirect on 127.0.0.1, never "localhost".
 	callbackAddr = "127.0.0.1:1455"
@@ -40,8 +42,10 @@ var errNoPlanUsage = errors.New("ChatGPT plan usage was not granted")
 
 // Tokens is what a sign-in grants.
 type Tokens struct {
-	// ClientID is the client OpenAI issued at registration. Refreshing needs it.
-	ClientID string    `json:"client_id"`
+	// ClientID is the client OpenAI issued at registration. Refreshing and
+	// signing in again need it. Store keeps it in its own file, not in
+	// auth.json, so it outlives the tokens.
+	ClientID string    `json:"-"`
 	Access   string    `json:"access_token"`
 	Refresh  string    `json:"refresh_token"`
 	IDToken  string    `json:"id_token"`
@@ -57,7 +61,11 @@ func NewHostID() string {
 // LoginOptions configures Login.
 type LoginOptions struct {
 	HostID string
-	// AgentName is shown to the user on OpenAI's consent screen.
+	// ClientID is the client issued at an earlier sign-in, which OpenAI asks
+	// apps to reuse. Empty registers a new client.
+	ClientID string
+	// AgentName is shown to the user on OpenAI's consent screen when a new
+	// client is registered.
 	AgentName string
 	// OpenURL shows the user the authorization URL, for example by opening a browser.
 	OpenURL func(url string)
@@ -83,7 +91,7 @@ func login(ctx context.Context, opts LoginOptions, addr, tokenURL string) (Token
 	verifier := newVerifier()
 	state := rand.Text()
 	results := make(chan callbackResult, 1)
-	srv := &http.Server{Handler: callbackHandler(state, results)}
+	srv := &http.Server{Handler: callbackHandler(state, opts.ClientID, results)}
 	go srv.Serve(ln)
 	defer srv.Close()
 
@@ -103,8 +111,6 @@ func login(ctx context.Context, opts LoginOptions, addr, tokenURL string) (Token
 
 func authorizationURL(opts LoginOptions, redirectURI, state, challenge string) string {
 	q := url.Values{
-		"client_id":             {registrationClientID},
-		"agent_name_hint":       {opts.AgentName},
 		"ext_agent_host_id":     {opts.HostID},
 		"response_type":         {"code"},
 		"redirect_uri":          {redirectURI},
@@ -117,6 +123,12 @@ func authorizationURL(opts LoginOptions, redirectURI, state, challenge string) s
 		// the user yet, but the docs ask for a fresh one on every attempt.
 		"nonce": {rand.Text()},
 	}
+	if opts.ClientID != "" {
+		q.Set("client_id", opts.ClientID)
+	} else {
+		q.Set("client_id", registrationClientID)
+		q.Set("agent_name_hint", opts.AgentName)
+	}
 	return authorizeURL + "?" + q.Encode()
 }
 
@@ -128,8 +140,9 @@ type callbackResult struct {
 }
 
 // callbackHandler serves the redirect from OpenAI and sends the first result
-// for this login attempt to results.
-func callbackHandler(state string, results chan<- callbackResult) http.Handler {
+// for this login attempt to results. clientID is the client the login
+// reuses, or "" when it registers a new one.
+func callbackHandler(state, clientID string, results chan<- callbackResult) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -146,10 +159,13 @@ func callbackHandler(state string, results chan<- callbackResult) http.Handler {
 			res.err = fmt.Errorf("sign-in was not completed: %s", q.Get("error"))
 		case q.Get("code") == "":
 			res.err = errors.New("sign-in callback has no authorization code")
-		case q.Get("client_id") == "":
+		case clientID == "" && q.Get("client_id") == "":
 			res.err = errors.New("sign-in callback has no issued client ID, so registration did not complete")
+		// Signing in again may leave client_id out, but must not switch clients.
+		case clientID != "" && q.Get("client_id") != "" && q.Get("client_id") != clientID:
+			res.err = fmt.Errorf("sign-in returned client %q, but Iona signed in with %q", q.Get("client_id"), clientID)
 		default:
-			res = callbackResult{code: q.Get("code"), clientID: q.Get("client_id")}
+			res = callbackResult{code: q.Get("code"), clientID: cmp.Or(clientID, q.Get("client_id"))}
 		}
 		if res.err != nil {
 			http.Error(w, res.err.Error(), http.StatusBadRequest)
