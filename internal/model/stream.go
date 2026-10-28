@@ -113,7 +113,7 @@ func (a *answer) add(p *textPart, text string, onText func(TextDelta) error) err
 // read applies the stream's events until the response ends. It returns nil
 // only after response.completed.
 func (a *answer) read(ctx context.Context, resp *http.Response, onText func(TextDelta) error) error {
-	requestID := resp.Header.Get("X-Request-Id")
+	requestID := requestID(resp.Header)
 	for data, err := range events(resp.Body) {
 		if err != nil {
 			return err

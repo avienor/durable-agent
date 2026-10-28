@@ -125,6 +125,16 @@ func parseOpaque(s string) (opaque, error) {
 	return o, nil
 }
 
+// requestID returns the ID the server gave the request. Plan-usage requests
+// carry it in X-Oai-Request-Id (seen on the live API; the docs name no
+// header); X-Request-Id is where the rest of the OpenAI API puts it.
+func requestID(h http.Header) string {
+	if id := h.Get("X-Oai-Request-Id"); id != "" {
+		return id
+	}
+	return h.Get("X-Request-Id")
+}
+
 // wireError is the error object of a Responses error, before or during the
 // stream.
 type wireError struct {
@@ -137,7 +147,7 @@ type wireError struct {
 // either {"error": {...}} or, from the plan-usage admission layer,
 // {"detail": "..."}; anything else becomes the message as it is.
 func refused(resp *http.Response) *Error {
-	e := &Error{HTTPStatus: resp.StatusCode, RequestID: resp.Header.Get("X-Request-Id")}
+	e := &Error{HTTPStatus: resp.StatusCode, RequestID: requestID(resp.Header)}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 
 	var body struct {

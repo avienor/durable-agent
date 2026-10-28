@@ -70,7 +70,7 @@ func stream(t *testing.T, name string) http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		w.Header().Set("X-Request-Id", testRequestID)
+		w.Header().Set("X-Oai-Request-Id", testRequestID)
 		w.Write(data)
 	}
 }
@@ -79,7 +79,7 @@ func stream(t *testing.T, name string) http.HandlerFunc {
 func reply(status int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Request-Id", testRequestID)
+		w.Header().Set("X-Oai-Request-Id", testRequestID)
 		w.WriteHeader(status)
 		io.WriteString(w, body)
 	}
