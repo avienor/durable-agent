@@ -1,0 +1,25 @@
+# Iona
+
+Iona is a durable agent harness: it runs conversations with a model and records them so that work survives a crash. These are the words its code and docs use.
+
+## Language
+
+**Run**:
+Everything from one user input to the model's final answer to it: one or more turns.
+_Avoid_: turn (for the whole exchange), request
+
+**Turn**:
+One response from the model, together with the tool calls in that response.
+_Avoid_: model call, step, iteration
+
+**Message**:
+One utterance in a conversation, from either the user or the assistant (the model).
+_Avoid_: item, entry (for this meaning)
+
+**Stop reason**:
+How an assistant message ended: the model finished it, an error cut it off, or the user aborted it. A message that did not finish still holds whatever arrived before it stopped.
+_Avoid_: status, finish reason
+
+**Plan usage**:
+Model use paid for by the user's ChatGPT subscription rather than by an API key.
+_Avoid_: quota, credits
