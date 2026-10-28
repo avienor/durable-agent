@@ -33,12 +33,25 @@ In this milestone a run has exactly one turn, because there are no tools yet.
 - Retries and backoff
 - A config file, a system prompt flag, and usage or cost reporting
 
-## Open questions (decided while implementing)
+## Decided while implementing
 
-- The Go shape of the stream: an `iter.Seq2`, a callback, or a channel. Settle it with `/architect` before writing the client.
-- The default model slug. Pick it from the output of `iona models` once that command works.
-- The package name for the model layer (`internal/model`, `internal/llm`, ...).
-- The exit code for an aborted answer (1, or 130 as shells use for SIGINT).
+- **The stream's Go shape.** `Turn(ctx, req, onText func(TextDelta) error) (Message, error)` blocks for one turn. Text goes to the callback, and the message always comes back. `iter.Seq2`, a channel and a pull-style stream object were each rejected: with them, a caller can lose the final message or has to manage the stream's lifetime. A failing callback stops the turn, which is how M3 will stop it when storage fails.
+- **The default model.** `gpt-6.1-sol`, the model in OpenAI's example. `iona models` lists it for the account.
+- **The package name.** `internal/model`. Responses JSON lives in its `wire.go` and `stream.go`.
+- **The exit code for an aborted answer.** 1, the same as every other failure.
+- **The request ID header.** The live API sends it in `X-Oai-Request-Id`, which the docs do not name. `X-Request-Id` is kept as a fallback.
+
+## Status
+
+Done on 2026-10-28. Checked against the live API:
+
+- `iona models` lists 8 models.
+- `iona ask` streams an answer.
+- An answer sent back as history, with its ID and phase, is accepted. So is a cut-off answer sent back as plain text.
+- An unknown model prints HTTP 400, the error code and the request ID.
+- SIGINT during an answer keeps the text already printed, reports the abort and exits 1.
+
+The usage-limit link (done-when 6) is covered only by the model package's tests. The CLI that prints the link has no test.
 
 ## Source
 
