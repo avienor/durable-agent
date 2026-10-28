@@ -1,0 +1,159 @@
+package model
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+// This file holds the Responses API's JSON. Nothing in it is exported: the
+// rest of Iona sees only the types in message.go (ADR-0002).
+
+// wireRequest is the body of POST /responses. It lists every field Iona
+// sends; the plan-usage docs reject several others, so there is no way to
+// add one from outside.
+type wireRequest struct {
+	Model        string `json:"model"`
+	Instructions string `json:"instructions,omitempty"`
+	Input        []any  `json:"input"`
+	Store        bool   `json:"store"` // always false: OpenAI keeps nothing
+	Stream       bool   `json:"stream"`
+}
+
+type inputMessage struct {
+	Type    string `json:"type"` // "message"
+	Role    Role   `json:"role"`
+	ID      string `json:"id,omitempty"`
+	Phase   string `json:"phase,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Content any    `json:"content"`
+}
+
+type inputText struct {
+	Type string `json:"type"` // "input_text"
+	Text string `json:"text"`
+}
+
+type outputText struct {
+	Type        string `json:"type"` // "output_text"
+	Text        string `json:"text"`
+	Annotations []any  `json:"annotations"`
+}
+
+// encodeRequest turns req into the body of POST /responses. Every message
+// goes into input, since store:false means OpenAI remembers no earlier turn.
+func encodeRequest(req Request) ([]byte, error) {
+	if req.Model == "" {
+		return nil, errors.New("no model")
+	}
+	if err := check(req.Messages); err != nil {
+		return nil, err
+	}
+
+	input := []any{}
+	for _, m := range req.Messages {
+		input = append(input, encodeMessage(m)...)
+	}
+	return json.Marshal(wireRequest{
+		Model:        req.Model,
+		Instructions: req.Instructions,
+		Input:        input,
+		Store:        false,
+		Stream:       true,
+	})
+}
+
+// encodeMessage turns a checked message into input items. A user message is
+// one item. An assistant message is one item per text part, because each
+// part came from its own output item and goes back as that item.
+func encodeMessage(m Message) []any {
+	if m.Role == RoleUser {
+		content := make([]inputText, 0, len(m.Content))
+		for _, p := range m.Content {
+			content = append(content, inputText{Type: "input_text", Text: p.(Text).Text})
+		}
+		return []any{inputMessage{Type: "message", Role: RoleUser, Content: content}}
+	}
+
+	items := make([]any, 0, len(m.Content))
+	for _, p := range m.Content {
+		t := p.(Text)
+		o, err := parseOpaque(t.Opaque)
+		if err != nil || o.ID == "" {
+			// Text that never got its output item, such as an answer cut off
+			// mid-stream, goes back as plain assistant text.
+			items = append(items, inputMessage{Type: "message", Role: RoleAssistant, Content: t.Text})
+			continue
+		}
+		items = append(items, inputMessage{
+			Type: "message", Role: RoleAssistant, ID: o.ID, Phase: o.Phase, Status: "completed",
+			Content: []outputText{{Type: "output_text", Text: t.Text, Annotations: []any{}}},
+		})
+	}
+	return items
+}
+
+// opaque is what Text.Opaque holds for assistant text: the output item the
+// text came from. pi keeps the same two fields: the phase tells the model
+// whether the text was commentary or its final answer.
+type opaque struct {
+	V     int    `json:"v"`
+	ID    string `json:"id"`
+	Phase string `json:"phase,omitempty"`
+}
+
+func encodeOpaque(id, phase string) string {
+	if id == "" {
+		return ""
+	}
+	data, _ := json.Marshal(opaque{V: 1, ID: id, Phase: phase}) // cannot fail
+	return string(data)
+}
+
+// parseOpaque reads s, written by encodeOpaque. An empty s is no data.
+func parseOpaque(s string) (opaque, error) {
+	if s == "" {
+		return opaque{}, nil
+	}
+	var o opaque
+	if err := json.Unmarshal([]byte(s), &o); err != nil || o.V != 1 || o.ID == "" {
+		return opaque{}, fmt.Errorf("opaque data %q was not written by this version of Iona", s)
+	}
+	return o, nil
+}
+
+// wireError is the error object of a Responses error, before or during the
+// stream.
+type wireError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Param   string `json:"param"` // null decodes to ""
+}
+
+// refused reads the body of a response whose status is not 2xx. The body is
+// either {"error": {...}} or, from the plan-usage admission layer,
+// {"detail": "..."}; anything else becomes the message as it is.
+func refused(resp *http.Response) *Error {
+	e := &Error{HTTPStatus: resp.StatusCode, RequestID: resp.Header.Get("X-Request-Id")}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+
+	var body struct {
+		Error  *wireError `json:"error"`
+		Detail string     `json:"detail"`
+	}
+	switch {
+	case json.Unmarshal(data, &body) != nil:
+		e.Message = strings.TrimSpace(string(data))
+	case body.Error != nil:
+		e.Code, e.Message, e.Param = body.Error.Code, body.Error.Message, body.Error.Param
+	default:
+		e.Message = body.Detail
+	}
+	if e.Message == "" {
+		e.Message = http.StatusText(resp.StatusCode)
+	}
+	return e
+}
