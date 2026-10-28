@@ -26,11 +26,17 @@ const (
 )
 
 // Message is one utterance in a conversation. An assistant message always
-// has a StopReason, and holds whatever arrived even when it did not finish.
+// has a StopReason and the Model that produced it, and holds whatever
+// arrived even when it did not finish.
 type Message struct {
 	Role       Role
 	Content    []Part
 	StopReason StopReason // empty for user messages
+
+	// Model is the slug of the model asked for the message. Opaque data is
+	// only meaningful to the model that wrote it: thinking and tool calls
+	// (M4, M5) go back only to the same model.
+	Model string // empty for user messages
 }
 
 // Part is one piece of a message's content. Only this package defines parts;
@@ -79,8 +85,8 @@ func check(history []Message) error {
 func checkMessage(m Message) error {
 	switch m.Role {
 	case RoleUser:
-		if m.StopReason != "" {
-			return fmt.Errorf("user message has stop reason %q", m.StopReason)
+		if m.StopReason != "" || m.Model != "" {
+			return fmt.Errorf("user message has stop reason %q and model %q", m.StopReason, m.Model)
 		}
 		if len(m.Content) == 0 {
 			return errors.New("user message is empty")
@@ -92,6 +98,9 @@ func checkMessage(m Message) error {
 			// An assistant message may be empty (aborted before any text
 			// came), but it always says how it ended.
 			return fmt.Errorf("assistant message has stop reason %q", m.StopReason)
+		}
+		if m.Model == "" {
+			return errors.New("assistant message does not say which model produced it")
 		}
 	default:
 		return fmt.Errorf("unknown role %q", m.Role)

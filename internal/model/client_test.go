@@ -116,8 +116,8 @@ func TestTurnStreamsAnAnswer(t *testing.T) {
 	if !slices.Equal(deltas, want) {
 		t.Errorf("deltas = %v, want %v", deltas, want)
 	}
-	if msg.Role != RoleAssistant || msg.StopReason != Stop || msg.Text() != "Paris." {
-		t.Errorf("message = %+v, want a stopped assistant message %q", msg, "Paris.")
+	if msg.Role != RoleAssistant || msg.StopReason != Stop || msg.Model != "gpt-test" || msg.Text() != "Paris." {
+		t.Errorf("message = %+v, want a stopped assistant message %q from gpt-test", msg, "Paris.")
 	}
 
 	reqs := f.requests()
@@ -274,8 +274,10 @@ func TestTurnRefused(t *testing.T) {
 			if errors.Is(err, ErrUsageLimit) != tt.usageLimit {
 				t.Errorf("errors.Is(err, ErrUsageLimit) = %v, want %v", !tt.usageLimit, tt.usageLimit)
 			}
-			if msg.Role != RoleAssistant || msg.StopReason != StopError || len(msg.Content) != 0 || len(deltas) != 0 {
-				t.Errorf("message = %+v after deltas %v, want an empty assistant message stopped by an error", msg, deltas)
+			// Even a turn that got no answer says which model it asked, so
+			// M3 can store it as history.
+			if msg.Role != RoleAssistant || msg.StopReason != StopError || msg.Model != "gpt-test" || len(msg.Content) != 0 || len(deltas) != 0 {
+				t.Errorf("message = %+v after deltas %v, want an empty assistant message from gpt-test stopped by an error", msg, deltas)
 			}
 		})
 	}
@@ -375,11 +377,13 @@ func TestTurnRefusesBadHistory(t *testing.T) {
 	tests := map[string][]Message{
 		"no messages":                  nil,
 		"unknown role":                 {{Role: "system", Content: []Part{Text{Text: "Be terse."}}}},
-		"assistant without a stop":     {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}}},
+		"assistant without a stop":     {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, Model: "gpt-test"}},
+		"assistant without a model":    {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, StopReason: Stop}},
 		"user with a stop reason":      {{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, StopReason: Stop}},
+		"user with a model":            {{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, Model: "gpt-test"}},
 		"nil part":                     {{Role: RoleUser, Content: []Part{nil}}},
 		"user text with opaque data":   {{Role: RoleUser, Content: []Part{Text{Text: "Hi", Opaque: `{"v":1,"id":"msg_1"}`}}}},
-		"assistant with broken opaque": {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello", Opaque: "{"}}, StopReason: Stop}},
+		"assistant with broken opaque": {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello", Opaque: "{"}}, StopReason: Stop, Model: "gpt-test"}},
 	}
 	for name, history := range tests {
 		t.Run(name, func(t *testing.T) {

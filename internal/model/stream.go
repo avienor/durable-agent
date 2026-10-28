@@ -58,6 +58,7 @@ type wireResponse struct {
 // answer builds the assistant message from the stream as it arrives, so the
 // text received so far is there whenever the stream stops.
 type answer struct {
+	model    string // the slug the request asked for
 	parts    []*textPart
 	byOutput map[int]*textPart // the provider's output_index -> its part
 }
@@ -70,7 +71,7 @@ type textPart struct {
 
 // message returns the assistant message as it stands, stopped for reason.
 func (a *answer) message(reason StopReason) Message {
-	m := Message{Role: RoleAssistant, StopReason: reason}
+	m := Message{Role: RoleAssistant, StopReason: reason, Model: a.model}
 	for _, p := range a.parts {
 		m.Content = append(m.Content, Text{Text: p.text.String(), Opaque: p.opaque})
 	}

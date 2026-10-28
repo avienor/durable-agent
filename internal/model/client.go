@@ -128,7 +128,7 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 // Stop. Once the stream has ended, a later cancellation does not change the
 // result. Turn never retries.
 func (c *Client) Turn(ctx context.Context, req Request, onText func(TextDelta) error) (Message, error) {
-	var a answer
+	a := answer{model: req.Model}
 	err := func() error {
 		body, err := encodeRequest(req)
 		if err != nil {
