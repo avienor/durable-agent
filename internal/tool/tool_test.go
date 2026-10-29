@@ -53,6 +53,8 @@ func TestBuffer(t *testing.T) {
 		{"tail keeps the last lines", Tail, lines(2005), strings.TrimPrefix(lines(2005), lines(5)), 5, len(lines(5))},
 		{"head cuts a long first line", Head, long + "\nnext\n", long[:MaxBytes], 2, 16},
 		{"tail keeps the end of a long last line", Tail, "first\n" + long, long[10:], 2, 16},
+		{"tail keeps the end of a long last line that ends", Tail, "first\n" + long + "\n", long[11:] + "\n", 2, 17},
+		{"tail counts an unfinished last line", Tail, lines(2001) + "tail", strings.TrimPrefix(lines(2001), lines(2)) + "tail", 2, len(lines(2))},
 		{"head counts an unfinished last line", Head, lines(2000) + "tail", lines(2000), 1, 4},
 	}
 	for _, tt := range tests {
@@ -121,6 +123,10 @@ func TestRead(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "f.txt"), []byte("one\ntwo\nthree"), 0o644)
 	os.WriteFile(filepath.Join(dir, "bin"), []byte("a\x00b"), 0o644)
+	// One line that fills read's 64 KiB buffer exactly, so it arrives in
+	// pieces and the last piece is empty.
+	oneLine := strings.Repeat("a", 64<<10)
+	os.WriteFile(filepath.Join(dir, "one-line"), []byte(oneLine), 0o644)
 
 	tests := []struct {
 		args, want, err string
@@ -130,6 +136,7 @@ func TestRead(t *testing.T) {
 		{`{"path": "f.txt", "offset": 3, "limit": null}`, "three", ""},
 		{`{"path": "` + filepath.Join(dir, "f.txt") + `", "offset": 1, "limit": 1}`, "one\n", ""},
 		{`{"path": "f.txt", "offset": 4, "limit": null}`, "", "f.txt has 3 lines, so there is no line 4"},
+		{`{"path": "one-line", "offset": 1, "limit": null}`, oneLine, ""},
 		{`{"path": "missing", "offset": null, "limit": null}`, "", "no such file"},
 		{`{"path": "bin", "offset": null, "limit": null}`, "", "not a text file"},
 		{`{"path": "f.txt", "offset": null, "limit": null, "mode": "x"}`, "", "unknown field"},
@@ -139,6 +146,28 @@ func TestRead(t *testing.T) {
 		if got != tt.want || (tt.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.err)) {
 			t.Errorf("read %s = %q, %v; want %q, error containing %q", tt.args, got, err, tt.want, tt.err)
 		}
+	}
+}
+
+// read refuses a file that is not a regular one, such as a FIFO with no
+// writer, rather than block where a cancel cannot reach it.
+func TestReadRefusesSpecialFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := run(t, t.Context(), Read, dir, `{"path": "pipe", "offset": null, "limit": null}`)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("read of a FIFO: %v, want not a regular file", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("read of a FIFO blocked")
 	}
 }
 
@@ -155,17 +184,27 @@ func TestBash(t *testing.T) {
 	}
 }
 
-// A timeout and a cancel both kill the command's children, not only bash.
+// A timeout and a cancel both kill the command's children, not only bash,
+// also when bash has exited and a child it left still holds the output.
 func TestBashKillsItsChildren(t *testing.T) {
-	for _, how := range []string{"timeout", "cancel"} {
-		t.Run(how, func(t *testing.T) {
+	for _, tt := range []struct {
+		name, command string
+		cancel        bool
+	}{
+		{"timeout", "sleep 30 & echo $! > pid; wait", false},
+		{"cancel", "sleep 30 & echo $! > pid; wait", true},
+		// bash exits at 0.5 s; the timeout comes while exec waits for the pipe.
+		{"timeout after bash exits", "sleep 30 & echo $! > pid; sleep 0.5", false},
+		{"cancel after bash exits", "sleep 30 & echo $! > pid", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			pidFile := filepath.Join(dir, "pid")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			args := `{"command": "sleep 30 & echo $! > pid; wait", "timeout": 1}`
-			if how == "cancel" {
-				args = `{"command": "sleep 30 & echo $! > pid; wait", "timeout": null}`
+			args := fmt.Sprintf(`{"command": %q, "timeout": 1}`, tt.command)
+			if tt.cancel {
+				args = fmt.Sprintf(`{"command": %q, "timeout": null}`, tt.command)
 				go func() {
 					waitFor(t, func() bool { _, err := os.Stat(pidFile); return err == nil })
 					cancel()
@@ -221,6 +260,34 @@ func TestWriteAndEdit(t *testing.T) {
 	data, _ := os.ReadFile(filepath.Join(dir, "a/b.txt"))
 	if string(data) != "bye world\nhello again\n" {
 		t.Errorf("file holds %q", data)
+	}
+}
+
+// A write or edit cancelled before it changes the file, such as while it
+// waits for another call on the same file, leaves the file alone.
+func TestCancelledWriteAndEditChangeNothing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	os.WriteFile(path, []byte("old\n"), 0o644)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, c := range []struct {
+		tool Tool
+		args string
+	}{
+		{Write, `{"path": "f", "content": "new\n"}`},
+		{Write, `{"path": "dir/g", "content": "new\n"}`},
+		{Edit, `{"path": "f", "old_text": "old", "new_text": "new"}`},
+	} {
+		if _, err := run(t, ctx, c.tool, dir, c.args); err == nil {
+			t.Errorf("%s %s succeeded after a cancel", c.tool.Name, c.args)
+		}
+	}
+	if data, _ := os.ReadFile(path); string(data) != "old\n" {
+		t.Errorf("f holds %q", data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "dir")); err == nil {
+		t.Error("write created a directory after a cancel")
 	}
 }
 

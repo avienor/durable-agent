@@ -47,6 +47,11 @@ func runWrite(ctx context.Context, env Env, args json.RawMessage, out io.Writer)
 	unlock := lockFile(path)
 	defer unlock()
 
+	// A cancel that came while the call waited for the lock stops it here,
+	// before it changes anything.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -110,6 +115,9 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 		return fmt.Errorf("old_text occurs %d times in %s; include more of the text around it", n, a.Path)
 	}
 	edited := strings.Replace(string(data), a.OldText, a.NewText, 1)
+	if err := ctx.Err(); err != nil {
+		return err // as in write: the last moment before the file changes
+	}
 	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
 		return err
 	}

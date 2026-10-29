@@ -58,7 +58,17 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 		last = first + *a.Limit - 1
 	}
 
-	f, err := os.Open(resolve(env, a.Path))
+	path := resolve(env, a.Path)
+	// A FIFO or a device can block in Open or Read, where a cancel cannot
+	// reach, and hold the conversation's lock; bash can still cat one.
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", a.Path)
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
@@ -69,6 +79,7 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	}
 
 	line := 1
+	inLine := false // line has started: a piece of it has been read
 	for last < 0 || line <= last {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -81,12 +92,15 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 				return werr
 			}
 		}
-		if len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
-			line++
+		switch {
+		case len(chunk) > 0 && chunk[len(chunk)-1] == '\n':
+			line, inLine = line+1, false
+		case len(chunk) > 0:
+			inLine = true
 		}
 		if errors.Is(err, io.EOF) {
 			have := line - 1
-			if len(chunk) > 0 && chunk[len(chunk)-1] != '\n' {
+			if inLine {
 				have = line // a last line without a newline
 			}
 			if a.Offset != nil && first > have {

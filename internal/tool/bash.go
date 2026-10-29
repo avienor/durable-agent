@@ -69,6 +69,11 @@ func runBash(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	cmd.WaitDelay = time.Second
 
 	err := cmd.Run()
+	if tctx.Err() != nil && cmd.Process != nil {
+		// exec stops watching tctx once bash exits, so cmd.Cancel misses a
+		// child bash left behind when the cancel came during WaitDelay.
+		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:

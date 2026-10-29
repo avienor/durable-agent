@@ -81,12 +81,18 @@ func (b *Buffer) cutHead() {
 // line longer than MaxBytes keeps its last MaxBytes bytes.
 func (b *Buffer) cutTail() {
 	cut := 0
-	if extra := bytes.Count(b.buf, []byte{'\n'}) - MaxLines; extra > 0 {
+	lines := bytes.Count(b.buf, []byte{'\n'})
+	if len(b.buf) > 0 && b.buf[len(b.buf)-1] != '\n' {
+		lines++ // an unfinished last line is a line too
+	}
+	if extra := lines - MaxLines; extra > 0 {
 		cut = nthNewline(b.buf, extra) + 1
 	}
 	if over := len(b.buf) - MaxBytes; over > cut {
 		cut = over
-		if i := bytes.IndexByte(b.buf[over-1:], '\n'); i >= 0 {
+		// The first line that starts at or after over, unless that would
+		// leave nothing: then the long last line keeps its end.
+		if i := bytes.IndexByte(b.buf[over-1:], '\n'); i >= 0 && over+i < len(b.buf) {
 			cut = over + i
 		}
 	}
