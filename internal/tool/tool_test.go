@@ -149,25 +149,34 @@ func TestRead(t *testing.T) {
 	}
 }
 
-// read refuses a file that is not a regular one, such as a FIFO with no
-// writer, rather than block where a cancel cannot reach it.
-func TestReadRefusesSpecialFiles(t *testing.T) {
+// The file tools refuse a file that is not a regular one, such as a FIFO
+// with no peer, rather than block where a cancel cannot reach them.
+func TestFileToolsRefuseSpecialFiles(t *testing.T) {
 	dir := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := run(t, t.Context(), Read, dir, `{"path": "pipe", "offset": null, "limit": null}`)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
-			t.Errorf("read of a FIFO: %v, want not a regular file", err)
+	for _, c := range []struct {
+		tool Tool
+		args string
+	}{
+		{Read, `{"path": "pipe", "offset": null, "limit": null}`},
+		{Write, `{"path": "pipe", "content": "x"}`},
+		{Edit, `{"path": "pipe", "old_text": "x", "new_text": "y"}`},
+	} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := run(t, t.Context(), c.tool, dir, c.args)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+				t.Errorf("%s of a FIFO: %v, want not a regular file", c.tool.Name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s of a FIFO blocked", c.tool.Name)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("read of a FIFO blocked")
 	}
 }
 

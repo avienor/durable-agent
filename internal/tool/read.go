@@ -59,14 +59,8 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	}
 
 	path := resolve(env, a.Path)
-	// A FIFO or a device can block in Open or Read, where a cancel cannot
-	// reach, and hold the conversation's lock; bash can still cat one.
-	info, err := os.Stat(path)
-	if err != nil {
+	if err := regular(path, a.Path); err != nil {
 		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", a.Path)
 	}
 	f, err := os.Open(path)
 	if err != nil {

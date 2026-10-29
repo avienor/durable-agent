@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,9 @@ func runWrite(ctx context.Context, env Env, args json.RawMessage, out io.Writer)
 	// A cancel that came while the call waited for the lock stops it here,
 	// before it changes anything.
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := regular(path, a.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -103,6 +107,9 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	unlock := lockFile(path)
 	defer unlock()
 
+	if err := regular(path, a.Path); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -123,4 +130,19 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	}
 	_, err = fmt.Fprintf(out, "edited %s\n", a.Path)
 	return err
+}
+
+// regular returns an error unless the file at path is a regular file; name
+// is the path as the model gave it. A FIFO or a device can block in Open or
+// Read, where a cancel cannot reach, and hold the conversation's lock; bash
+// can still use one.
+func regular(path, name string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", name)
+	}
+	return nil
 }
