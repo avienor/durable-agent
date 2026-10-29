@@ -24,12 +24,13 @@ func (h *Harness) retryAt(n int, msg model.Message, err error) (time.Time, bool)
 	return h.now().Add(backoff[n-1]), true
 }
 
-// retryable reports whether asking again may succeed: the stream broke, the
-// server failed, or it asked us to slow down. Plan usage running out does
-// not pass with a few seconds' wait, and an error the server reported in a
-// stream, such as response.failed, says nothing about passing at all.
+// retryable reports whether asking again may succeed: a crash cut the
+// attempt off, the stream broke, the server failed, or it asked us to slow
+// down. Plan usage running out does not pass with a few seconds' wait, and
+// an error the server reported in a stream, such as response.failed, says
+// nothing about passing at all.
 func retryable(err error) bool {
-	if errors.Is(err, model.ErrBrokenStream) {
+	if errors.Is(err, errInterrupted) || errors.Is(err, model.ErrBrokenStream) {
 		return true
 	}
 	var e *model.Error

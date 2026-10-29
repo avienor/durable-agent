@@ -17,8 +17,17 @@ import (
 	"github.com/avienor/iona/internal/model"
 )
 
-// ErrNotFound means no conversation has the ID.
-var ErrNotFound = errors.New("no conversation")
+var (
+	// ErrNotFound means no conversation has the ID.
+	ErrNotFound = errors.New("no conversation")
+
+	// ErrUnfinishedRun means a crash cut off the conversation's last run.
+	// Resume finishes it; until then the conversation takes no question.
+	ErrUnfinishedRun = errors.New("unfinished run")
+
+	// errInterrupted is the failure of an attempt that a crash cut off.
+	errInterrupted = errors.New("interrupted: the process stopped before the attempt ended")
+)
 
 // Model is the part of model.Client the harness uses. Tests pass a fake.
 type Model interface {
@@ -101,11 +110,84 @@ func (h *Harness) Ask(ctx context.Context, q Question, out Output) (ID, error) {
 	if id == (ID{}) {
 		id, create = newID(), true
 	}
+	unlock, err := h.lock(id)
+	if err != nil {
+		return ID{}, err
+	}
+	defer unlock()
+
 	r, err := h.accept(id, create, q)
 	if err != nil {
 		return ID{}, err
 	}
 	return id, h.turn(ctx, id, r, 1, out)
+}
+
+// Resume finishes the conversation's unfinished run: one that a crash cut
+// off, or one whose process died while it waited to retry. A cut-off
+// attempt counts as failed. found is false when there is nothing to resume,
+// such as a run the user aborted.
+//
+// Resume can itself crash at any point and be run again: each step is
+// committed, and the next Resume goes on from the last one.
+func (h *Harness) Resume(ctx context.Context, id ID, out Output) (found bool, err error) {
+	unlock, err := h.lock(id)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+
+	r, last, found, err := h.unfinished(id)
+	if err != nil || !found {
+		return false, err
+	}
+	if !last.ended {
+		// We hold the lock, so the process that started the attempt is gone.
+		msg := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
+		at, retry := h.retryAt(last.n, msg, errInterrupted)
+		if err := h.endAttempt(r, last.n, msg, errInterrupted, at); err != nil {
+			return true, err
+		}
+		if !retry {
+			return true, fmt.Errorf("gave up after %d attempts: %w", last.n, errInterrupted)
+		}
+		last.retryAt, last.failure = at, errInterrupted.Error()
+	}
+	if err := h.next(ctx, r, last.n, last.retryAt, errors.New(last.failure)); err != nil {
+		return true, err
+	}
+	return true, h.turn(ctx, id, r, last.n+1, out)
+}
+
+// Conversation is a stored conversation, as Read returns it.
+type Conversation struct {
+	ID   ID
+	Runs []Run
+}
+
+// Run is one question and the attempts to answer it.
+type Run struct {
+	Question   model.Message
+	Model      string           // the slug asked
+	StopReason model.StopReason // empty while the run is unfinished
+	Attempts   []Attempt
+}
+
+// Attempt is one request for a run's answer.
+type Attempt struct {
+	Answer  model.Message // the text that arrived; its StopReason is empty while the attempt is open
+	Failure string        // why the attempt did not stop; empty if it did or is open
+}
+
+// Answer returns the run's answer: its last attempt, ended the way the run
+// ended. It is false while the run is unfinished.
+func (r Run) Answer() (model.Message, bool) {
+	if r.StopReason == "" || len(r.Attempts) == 0 {
+		return model.Message{}, false
+	}
+	msg := r.Attempts[len(r.Attempts)-1].Answer
+	msg.StopReason = r.StopReason
+	return msg, true
 }
 
 // turn runs r's one turn from attempt n, which has started, until the run

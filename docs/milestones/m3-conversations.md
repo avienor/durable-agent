@@ -17,7 +17,7 @@ A run still has exactly one turn, because there are no tools yet.
 7. These failures are retryable: a broken stream, HTTP 5xx, and HTTP 429 when the code is not `subscription_sharing_usage_limit_exceeded`. Other 4xx responses, `response.incomplete`, and plan usage running out end the run at once.
 8. Ctrl-C ends the run as `aborted`, as in M2. The cut-off answer stays in the conversation as an aborted message, and nothing retries it. Ctrl-C during a backoff also ends the run as `aborted`, and no new attempt starts. `iona resume` reports `nothing to resume` for either case.
 9. While one process runs a conversation, `iona ask -c` and `iona resume` on that conversation print `conversation <id> is busy` and exit 1. When the first process dies, the conversation is free at once.
-10. `iona ask -c` on a conversation that has a run to resume prints `run interrupted; run iona resume <id>` and exits 1.
+10. `iona ask -c` on a conversation that has a run to resume prints `conversation <id> has an unfinished run; run iona resume <id>` and exits 1. The durable layer reports the unfinished run, and the CLI adds the advice, because the core does not know the CLI's commands.
 11. Tests cover these cases with a fake server and no network access or sign-in:
     - A test starts a real `iona` process, kills it with SIGKILL during an answer, and checks that the stored attempt holds every printed character. It then runs `iona resume` and checks that the turn finishes.
     - A fake server fails twice with retryable errors and then answers. The test checks the answer and the three stored attempts.

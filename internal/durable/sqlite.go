@@ -149,8 +149,21 @@ type run struct {
 	model    string
 }
 
+// exists returns an error matching ErrNotFound if no conversation has id.
+// q is the database or a transaction.
+func exists(q interface {
+	QueryRow(query string, args ...any) *sql.Row
+}, id ID) error {
+	err := q.QueryRow(`SELECT 1 FROM conversations WHERE id = ?`, id.s).Scan(new(int))
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w %s", ErrNotFound, id)
+	}
+	return err
+}
+
 // accept stores q as a new run of conversation id, with its first attempt
-// started, in one commit. create says the conversation is new.
+// started, in one commit. create says the conversation is new. An existing
+// conversation must have no unfinished run.
 func (h *Harness) accept(id ID, create bool, q Question) (run, error) {
 	now := h.now().UnixMilli()
 	tx, err := h.db.Begin()
@@ -164,12 +177,16 @@ func (h *Harness) accept(id ID, create bool, q Question) (run, error) {
 			return run{}, err
 		}
 	} else {
-		err := tx.QueryRow(`SELECT 1 FROM conversations WHERE id = ?`, id.s).Scan(new(int))
-		if errors.Is(err, sql.ErrNoRows) {
-			return run{}, fmt.Errorf("%w %s", ErrNotFound, id)
+		if err := exists(tx, id); err != nil {
+			return run{}, err
 		}
+		var open int
+		err := tx.QueryRow(`SELECT count(*) FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).Scan(&open)
 		if err != nil {
 			return run{}, err
+		}
+		if open != 0 {
+			return run{}, fmt.Errorf("conversation %s has an %w", id, ErrUnfinishedRun)
 		}
 	}
 
@@ -359,4 +376,120 @@ func (h *Harness) message(run int64, n int, slug string, reason model.StopReason
 		msg.Content = append(msg.Content, model.Text{Text: texts[i].String(), Opaque: opaque[i]})
 	}
 	return msg, nil
+}
+
+// lastAttempt is the state of an unfinished run's last attempt.
+type lastAttempt struct {
+	n       int
+	ended   bool
+	retryAt time.Time // when the next attempt may start, if ended
+	failure string    // why it failed, if ended
+}
+
+// unfinished returns the conversation's unfinished run and its last attempt.
+// found is false when every run has ended.
+func (h *Harness) unfinished(id ID) (r run, last lastAttempt, found bool, err error) {
+	var ended, retryAt sql.NullInt64
+	var failure sql.NullString
+	err = h.db.QueryRow(`
+		SELECT r.id, r.ordinal, r.question, r.model, a.number, a.ended_ms, a.retry_at_ms, a.failure
+		FROM runs r JOIN attempts a ON a.run_id = r.id
+		WHERE r.conversation_id = ? AND r.ended_ms IS NULL
+		ORDER BY a.number DESC LIMIT 1`, id.s).
+		Scan(&r.id, &r.ordinal, &r.question, &r.model, &last.n, &ended, &retryAt, &failure)
+	if errors.Is(err, sql.ErrNoRows) {
+		return run{}, lastAttempt{}, false, exists(h.db, id)
+	}
+	if err != nil {
+		return run{}, lastAttempt{}, false, err
+	}
+	last.ended, last.failure = ended.Valid, failure.String
+	if last.ended && !retryAt.Valid {
+		// endAttempt ends the run in the same commit as such an attempt.
+		return run{}, lastAttempt{}, false, fmt.Errorf("run %d of conversation %s is open, but its last attempt ended without a retry", r.ordinal, id)
+	}
+	last.retryAt = time.UnixMilli(retryAt.Int64)
+	return r, last, true, nil
+}
+
+// Read returns the conversation's runs with every attempt. It takes no lock,
+// so it can read a conversation another process is running. It reads with
+// several queries, so a run in progress may show text that arrived between
+// them.
+func (h *Harness) Read(id ID) (Conversation, error) {
+	if err := exists(h.db, id); err != nil {
+		return Conversation{}, err
+	}
+	type stored struct {
+		id     int64
+		run    Run
+		reason sql.NullString
+	}
+	rows, err := h.db.Query(`SELECT id, question, model, stop_reason FROM runs WHERE conversation_id = ? ORDER BY ordinal`, id.s)
+	if err != nil {
+		return Conversation{}, err
+	}
+	var runs []stored
+	for rows.Next() {
+		var s stored
+		var question string
+		if err := rows.Scan(&s.id, &question, &s.run.Model, &s.reason); err != nil {
+			rows.Close()
+			return Conversation{}, err
+		}
+		s.run.Question = model.UserText(question)
+		s.run.StopReason = model.StopReason(s.reason.String)
+		runs = append(runs, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Conversation{}, err
+	}
+
+	c := Conversation{ID: id}
+	for _, s := range runs {
+		attempts, err := h.attempts(s.id, s.run.Model)
+		if err != nil {
+			return Conversation{}, err
+		}
+		s.run.Attempts = attempts
+		c.Runs = append(c.Runs, s.run)
+	}
+	return c, nil
+}
+
+// attempts returns every attempt of run, in order.
+func (h *Harness) attempts(run int64, slug string) ([]Attempt, error) {
+	type stored struct {
+		n       int
+		reason  sql.NullString
+		failure sql.NullString
+	}
+	rows, err := h.db.Query(`SELECT number, stop_reason, failure FROM attempts WHERE run_id = ? ORDER BY number`, run)
+	if err != nil {
+		return nil, err
+	}
+	var list []stored
+	for rows.Next() {
+		var s stored
+		if err := rows.Scan(&s.n, &s.reason, &s.failure); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		list = append(list, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var attempts []Attempt
+	for _, s := range list {
+		msg, err := h.message(run, s.n, slug, model.StopReason(s.reason.String))
+		if err != nil {
+			return nil, err
+		}
+		attempts = append(attempts, Attempt{Answer: msg, Failure: s.failure.String})
+	}
+	return attempts, nil
 }

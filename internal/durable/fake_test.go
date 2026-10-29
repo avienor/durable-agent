@@ -22,6 +22,20 @@ type fakeReply struct {
 	opaque []string         // per part, on the returned message
 	reason model.StopReason // Stop when empty
 	err    error            // returned with a reason other than Stop
+	crash  bool             // panic after the deltas, as if the process died
+}
+
+// crash runs f, which must crash as a killed process would: f stops without
+// returning, and its deferred unlock releases the lock as the kernel would.
+// Every commit f made stays; nothing after the crash runs.
+func crash(t *testing.T, f func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("did not crash")
+		}
+	}()
+	f()
 }
 
 func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
@@ -54,6 +68,9 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 			msg.StopReason, msg.Content = model.StopError, content()
 			return msg, fmt.Errorf("deliver text: %w", err)
 		}
+	}
+	if r.crash {
+		panic("fake model: crash")
 	}
 	msg.Content = content()
 	if r.reason != "" && r.reason != model.Stop {
