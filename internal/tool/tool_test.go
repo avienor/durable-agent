@@ -1,0 +1,246 @@
+package tool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/avienor/iona/internal/model"
+)
+
+// lines returns n lines "line 1\n" ... "line n\n".
+func lines(n int) string {
+	var b strings.Builder
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	return b.String()
+}
+
+// fill writes s to a new buffer in pieces of size n, as a pipe would.
+func fill(keep Keep, s string, n int) Output {
+	b := NewBuffer(keep)
+	for len(s) > 0 {
+		k := min(n, len(s))
+		b.Write([]byte(s[:k]))
+		s = s[k:]
+	}
+	return b.Output()
+}
+
+func TestBuffer(t *testing.T) {
+	long := strings.Repeat("x", MaxBytes+10)
+	tests := []struct {
+		name  string
+		keep  Keep
+		in    string
+		text  string
+		lines int
+		bytes int
+	}{
+		{"short head", Head, "a\nb", "a\nb", 0, 0},
+		{"short tail", Tail, "a\nb", "a\nb", 0, 0},
+		{"head keeps the first lines", Head, lines(2005), lines(2000), 5, len(lines(2005)) - len(lines(2000))},
+		{"tail keeps the last lines", Tail, lines(2005), strings.TrimPrefix(lines(2005), lines(5)), 5, len(lines(5))},
+		{"head cuts a long first line", Head, long + "\nnext\n", long[:MaxBytes], 2, 16},
+		{"tail keeps the end of a long last line", Tail, "first\n" + long, long[10:], 2, 16},
+		{"head counts an unfinished last line", Head, lines(2000) + "tail", lines(2000), 1, 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Any way the output arrives, the buffer ends the same.
+			for _, n := range []int{1, 7, 4096, len(tt.in)} {
+				got := fill(tt.keep, tt.in, n)
+				if got.Text != tt.text || got.DroppedLines != tt.lines || got.DroppedBytes != tt.bytes || got.Keep != tt.keep {
+					t.Fatalf("in pieces of %d: kept %d bytes, dropped %d lines and %d bytes; want %d bytes, %d lines, %d bytes",
+						n, len(got.Text), got.DroppedLines, got.DroppedBytes, len(tt.text), tt.lines, tt.bytes)
+				}
+			}
+		})
+	}
+}
+
+func TestBufferStaysBounded(t *testing.T) {
+	b := NewBuffer(Tail)
+	chunk := []byte(strings.Repeat("y", 1000) + "\n")
+	for range 10_000 {
+		b.Write(chunk)
+	}
+	o := b.Output()
+	if len(o.Text) > MaxBytes || strings.Count(o.Text, "\n") > MaxLines {
+		t.Errorf("kept %d bytes and %d lines", len(o.Text), strings.Count(o.Text, "\n"))
+	}
+	if o.DroppedBytes+len(o.Text) != 10_000*len(chunk) {
+		t.Errorf("dropped %d and kept %d bytes of %d", o.DroppedBytes, len(o.Text), 10_000*len(chunk))
+	}
+}
+
+func TestResult(t *testing.T) {
+	call := model.ToolCall{ID: "c1", Name: "bash"}
+	tests := []struct {
+		name string
+		out  Output
+		err  error
+		want string
+	}{
+		{"plain", Output{Text: "ok\n"}, nil, "ok\n"},
+		{"empty", Output{}, nil, "(no output)"},
+		{"error", Output{Text: "boom"}, fmt.Errorf("exit code 2"), "boom\n<harness>\n[error] exit code 2\n</harness>"},
+		{"truncated tail", Output{Text: "end\n", Keep: Tail, DroppedLines: 3, DroppedBytes: 30}, nil,
+			"end\n<harness>\n[warn] output truncated: 3 lines (30 bytes) dropped from the start\n</harness>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Result(call, tt.out, tt.err)
+			want := model.ToolResultMessage{CallID: "c1", Name: "bash", Text: tt.want, IsError: tt.err != nil}
+			if got != want {
+				t.Errorf("Result = %+v\nwant %+v", got, want)
+			}
+		})
+	}
+}
+
+// run calls t with args in dir and returns its output and error.
+func run(t *testing.T, ctx context.Context, tool Tool, dir string, args string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := tool.Run(ctx, Env{Dir: dir}, json.RawMessage(args), &out)
+	return out.String(), err
+}
+
+func TestRead(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "f.txt"), []byte("one\ntwo\nthree"), 0o644)
+	os.WriteFile(filepath.Join(dir, "bin"), []byte("a\x00b"), 0o644)
+
+	tests := []struct {
+		args, want, err string
+	}{
+		{`{"path": "f.txt", "offset": null, "limit": null}`, "one\ntwo\nthree", ""},
+		{`{"path": "f.txt", "offset": 2, "limit": 1}`, "two\n", ""},
+		{`{"path": "f.txt", "offset": 3, "limit": null}`, "three", ""},
+		{`{"path": "` + filepath.Join(dir, "f.txt") + `", "offset": 1, "limit": 1}`, "one\n", ""},
+		{`{"path": "f.txt", "offset": 4, "limit": null}`, "", "f.txt has 3 lines, so there is no line 4"},
+		{`{"path": "missing", "offset": null, "limit": null}`, "", "no such file"},
+		{`{"path": "bin", "offset": null, "limit": null}`, "", "not a text file"},
+		{`{"path": "f.txt", "offset": null, "limit": null, "mode": "x"}`, "", "unknown field"},
+	}
+	for _, tt := range tests {
+		got, err := run(t, t.Context(), Read, dir, tt.args)
+		if got != tt.want || (tt.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.err)) {
+			t.Errorf("read %s = %q, %v; want %q, error containing %q", tt.args, got, err, tt.want, tt.err)
+		}
+	}
+}
+
+func TestBash(t *testing.T) {
+	dir := t.TempDir()
+	got, err := run(t, t.Context(), Bash, dir, `{"command": "pwd; echo err >&2", "timeout": null}`)
+	if err != nil || got != dir+"\nerr\n" {
+		t.Errorf("got %q, %v; want the directory and stderr, merged", got, err)
+	}
+
+	got, err = run(t, t.Context(), Bash, dir, `{"command": "echo failing; exit 3", "timeout": null}`)
+	if err == nil || err.Error() != "exit code 3" || got != "failing\n" {
+		t.Errorf("got %q, %v; want the output and exit code 3", got, err)
+	}
+}
+
+// A timeout and a cancel both kill the command's children, not only bash.
+func TestBashKillsItsChildren(t *testing.T) {
+	for _, how := range []string{"timeout", "cancel"} {
+		t.Run(how, func(t *testing.T) {
+			dir := t.TempDir()
+			pidFile := filepath.Join(dir, "pid")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			args := `{"command": "sleep 30 & echo $! > pid; wait", "timeout": 1}`
+			if how == "cancel" {
+				args = `{"command": "sleep 30 & echo $! > pid; wait", "timeout": null}`
+				go func() {
+					waitFor(t, func() bool { _, err := os.Stat(pidFile); return err == nil })
+					cancel()
+				}()
+			}
+
+			start := time.Now()
+			_, err := run(t, ctx, Bash, dir, args)
+			if err == nil || time.Since(start) > 10*time.Second {
+				t.Fatalf("returned %v after %s, want an error within seconds", err, time.Since(start))
+			}
+			data, _ := os.ReadFile(pidFile)
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+			waitFor(t, func() bool { return gone(pid) })
+		})
+	}
+}
+
+// gone reports whether process pid has ended (a zombie has ended).
+func gone(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return true
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	return err != nil || strings.Contains(string(stat), ") Z ")
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	for range 500 {
+		if ok() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Error("condition not met within 5s")
+}
+
+func TestWriteAndEdit(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := run(t, t.Context(), Write, dir, `{"path": "a/b.txt", "content": "hello world\nhello again\n"}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ args, err string }{
+		{`{"path": "a/b.txt", "old_text": "hello", "new_text": "bye"}`, "occurs 2 times"},
+		{`{"path": "a/b.txt", "old_text": "missing", "new_text": "x"}`, "does not occur"},
+		{`{"path": "a/b.txt", "old_text": "hello world", "new_text": "bye world"}`, ""},
+	} {
+		_, err := run(t, t.Context(), Edit, dir, tt.args)
+		if (tt.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.err)) {
+			t.Errorf("edit %s: %v, want error containing %q", tt.args, err, tt.err)
+		}
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "a/b.txt"))
+	if string(data) != "bye world\nhello again\n" {
+		t.Errorf("file holds %q", data)
+	}
+}
+
+// Parallel edits of one file each land: none reads the file between
+// another's read and write.
+func TestParallelEditsOfOneFile(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "f"), []byte("END\n"), 0o644)
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Go(func() {
+			args := fmt.Sprintf(`{"path": "f", "old_text": "END", "new_text": "edit %d\nEND"}`, i)
+			if _, err := run(t, t.Context(), Edit, dir, args); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	data, _ := os.ReadFile(filepath.Join(dir, "f"))
+	if n := strings.Count(string(data), "edit "); n != 50 {
+		t.Errorf("%d of 50 edits landed", n)
+	}
+}

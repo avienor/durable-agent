@@ -1,0 +1,118 @@
+package tool
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Write writes a whole file. Running it twice writes the same bytes, but a
+// crash may have cut it off after another call changed the file, so it is
+// not declared replay-safe.
+var Write = Tool{
+	Name: "write",
+	Description: "Write a file, replacing what it held. A relative path is relative to the working directory. " +
+		"Missing directories are created.",
+	Parameters: json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"path": {"type": "string"},
+			"content": {"type": "string"}
+		},
+		"required": ["path", "content"],
+		"additionalProperties": false
+	}`),
+	Replay: Unsafe,
+	Keep:   Head,
+	Run:    runWrite,
+}
+
+func runWrite(ctx context.Context, env Env, args json.RawMessage, out io.Writer) error {
+	var a struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := decode(args, &a); err != nil {
+		return err
+	}
+	if a.Path == "" {
+		return errors.New("path is empty")
+	}
+	path := resolve(env, a.Path)
+	unlock := lockFile(path)
+	defer unlock()
+
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// WriteFile keeps an existing file's permissions.
+	if err := os.WriteFile(path, []byte(a.Content), 0o644); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(out, "wrote %d bytes to %s\n", len(a.Content), a.Path)
+	return err
+}
+
+// Edit replaces one piece of text in a file. After it has run once, the old
+// text is gone and a second run fails, so it is not replay-safe.
+var Edit = Tool{
+	Name: "edit",
+	Description: "Replace old_text with new_text in a file. old_text must occur in the file exactly once, " +
+		"so include enough of the text around it to make it unique. A relative path is relative to the working directory.",
+	Parameters: json.RawMessage(`{
+		"type": "object",
+		"properties": {
+			"path": {"type": "string"},
+			"old_text": {"type": "string"},
+			"new_text": {"type": "string"}
+		},
+		"required": ["path", "old_text", "new_text"],
+		"additionalProperties": false
+	}`),
+	Replay: Unsafe,
+	Keep:   Head,
+	Run:    runEdit,
+}
+
+func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) error {
+	var a struct {
+		Path    string `json:"path"`
+		OldText string `json:"old_text"`
+		NewText string `json:"new_text"`
+	}
+	if err := decode(args, &a); err != nil {
+		return err
+	}
+	switch {
+	case a.Path == "":
+		return errors.New("path is empty")
+	case a.OldText == "":
+		return errors.New("old_text is empty")
+	}
+	path := resolve(env, a.Path)
+	unlock := lockFile(path)
+	defer unlock()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	switch n := strings.Count(string(data), a.OldText); n {
+	case 1:
+	case 0:
+		return fmt.Errorf("old_text does not occur in %s", a.Path)
+	default:
+		return fmt.Errorf("old_text occurs %d times in %s; include more of the text around it", n, a.Path)
+	}
+	edited := strings.Replace(string(data), a.OldText, a.NewText, 1)
+	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "edited %s\n", a.Path)
+	return err
+}
