@@ -61,7 +61,13 @@ The roadmap planned the loop as M5. It moved here because a run stopped between 
 
 ## Decided while implementing
 
-(Empty until implementation starts.)
+- **How the backend takes tools** (done-when 1, checked live on 2026-10-29 with `gpt-6.1-sol`). Five requests, each from a throwaway program that was then deleted:
+  - A plain top-level `tools` list of `{"type": "function", "name", "description", "parameters", "strict": true}` is accepted. Namespaces and `additional_tools` are not needed. The response echoes `tool_choice: "auto"` and `parallel_tool_calls: true`.
+  - A tool call arrives as a `function_call` output item with an `id` (`fc_…`), a `call_id`, the tool's `name`, and `arguments` as a JSON string.
+  - The next request sends the `function_call` item back in `input`, followed by a `function_call_output` item with the same `call_id` and the output as a string. It is accepted with or without the item's `id`. Iona keeps the `id` in the part's opaque data and sends it back, as it does for text.
+  - Asked to read two files at once, the model put two `function_call` items in one turn. Their outputs, sent back in call order, were accepted, and the answer used both.
+  - No reasoning item arrived, even with `reasoning.effort: "high"` and `include: ["reasoning.encrypted_content"]`. Tool calls therefore go back without one, and storing thinking stays out of scope.
+  - `function_call_output` has no error field. An error result reaches the model only through its text.
 
 ## Status
 
