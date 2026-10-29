@@ -53,7 +53,7 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 		setup string
 		want  string
 	}{
-		{name: "newer version", setup: "PRAGMA user_version = 2", want: "schema version 2"},
+		{name: "newer version", setup: "PRAGMA user_version = 3", want: "schema version 3"},
 		{name: "foreign tables", setup: "CREATE TABLE notes (body TEXT)", want: "no schema version"},
 	}
 	for _, tt := range tests {
@@ -77,5 +77,50 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 				t.Errorf("err = %v, want it to mention %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// A database from schema version 1 gains version 2's tables, and its
+// conversations stay readable.
+func TestOpenUpgradesVersion1(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789abcdef0123456789abcdef"
+	for _, q := range []string{
+		schemaV1,
+		"PRAGMA user_version = 1",
+		`INSERT INTO conversations (id, created_ms) VALUES ('` + id + `', 1)`,
+		`INSERT INTO runs (id, conversation_id, ordinal, question, model, ended_ms, stop_reason) VALUES (7, '` + id + `', 1, 'Hi?', 'gpt-a', 3, 'stop')`,
+		`INSERT INTO attempts (run_id, number, started_ms, ended_ms, stop_reason) VALUES (7, 1, 2, 3, 'stop')`,
+		`INSERT INTO deltas (run_id, attempt_no, seq, part_no, text) VALUES (7, 1, 1, 0, 'Hello')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	h, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var version, maxTurns int
+	if err := h.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+		t.Errorf("schema version = %d, %v; want 2", version, err)
+	}
+	if err := h.db.QueryRow("SELECT max_turns FROM run_control WHERE run_id = 7").Scan(&maxTurns); err != nil || maxTurns != 0 {
+		t.Errorf("run_control of the old run: max_turns %d, %v; want a row with no limit", maxTurns, err)
+	}
+	pid, _ := ParseID(id)
+	c, err := h.Read(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, ok := c.Runs[0].Answer(); !ok || answer.Text() != "Hello" {
+		t.Errorf("old answer = %q, %v; want %q", answer.Text(), ok, "Hello")
 	}
 }

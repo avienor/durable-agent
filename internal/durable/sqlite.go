@@ -12,18 +12,18 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
-// schemaVersion is the version of the layout in schema. A database that
-// states another version was written by another Iona, and openDB refuses it
-// rather than misread it.
-const schemaVersion = 1
+// schemaVersion is the version of the layout in schemaV1 and schemaV2. A
+// database that states a version openDB does not know was written by
+// another Iona, and openDB refuses it rather than misread it.
+const schemaVersion = 2
 
-// schema stores each piece of state once. A run's messages are not stored as
+// schemaV1 stores each piece of state once. A run's messages are not stored as
 // messages: the question is a run's column, and the answer is put together
 // from the run's last attempt.
 //
 // A row whose ended_ms is NULL is unfinished. The partial indexes allow one
 // unfinished run per conversation and one unfinished attempt per run.
-const schema = `
+const schemaV1 = `
 CREATE TABLE conversations (
 	id         TEXT PRIMARY KEY,
 	created_ms INTEGER NOT NULL
@@ -81,6 +81,70 @@ CREATE TABLE parts (
 ) STRICT;
 `
 
+// schemaV2 adds tools and runs of many turns to schemaV1, and changes none
+// of its tables. Turns are not stored: an attempt that stopped with tool
+// calls ends a turn, and the next attempt starts the next one.
+const schemaV2 = `
+-- workdirs holds the directory a conversation's tools run in: where it was
+-- created, or for a conversation from schema version 1, where it was first
+-- run with tools.
+CREATE TABLE workdirs (
+	conversation_id TEXT PRIMARY KEY REFERENCES conversations(id),
+	dir             TEXT NOT NULL
+) STRICT;
+
+-- run_control holds what a run keeps from its start to its end, and the
+-- mark that the user stopped it. The mark is committed before anything is
+-- stopped, so a crash during the stopping cannot pass for a crash in a tool.
+CREATE TABLE run_control (
+	run_id             INTEGER PRIMARY KEY REFERENCES runs(id),
+	max_turns          INTEGER NOT NULL CHECK (max_turns >= 0), -- 0: no limit
+	abort_requested_ms INTEGER
+) STRICT;
+
+-- tool_calls holds the tool calls of every attempt, as parts of its message,
+-- and each call's result once it has one. Only the calls of an attempt that
+-- stopped are run, and each of those ends with a result.
+CREATE TABLE tool_calls (
+	run_id     INTEGER NOT NULL,
+	attempt_no INTEGER NOT NULL,
+	part_no    INTEGER NOT NULL CHECK (part_no >= 0), -- place in the message, which orders the calls
+	call_id    TEXT NOT NULL,
+	name       TEXT NOT NULL,
+	arguments  TEXT NOT NULL,
+	opaque     TEXT NOT NULL,
+	result     TEXT,    -- what the model reads
+	is_error   INTEGER CHECK (is_error IN (0, 1)),
+	PRIMARY KEY (run_id, attempt_no, part_no),
+	FOREIGN KEY (run_id, attempt_no) REFERENCES attempts(run_id, number),
+	CHECK ((result IS NULL) = (is_error IS NULL))
+) STRICT;
+
+-- tool_runs holds each time a call started. Its row is the call's intent:
+-- it is committed before the tool runs, with the tool's declarations at
+-- that time. An unended row in a conversation no process holds was cut off
+-- by a crash. output is the run's bounded output, rewritten as it arrives.
+CREATE TABLE tool_runs (
+	run_id        INTEGER NOT NULL,
+	attempt_no    INTEGER NOT NULL,
+	part_no       INTEGER NOT NULL,
+	number        INTEGER NOT NULL CHECK (number >= 1),
+	replay        TEXT NOT NULL CHECK (replay IN ('safe', 'unsafe')),
+	keep          TEXT NOT NULL CHECK (keep IN ('head', 'tail')),
+	started_ms    INTEGER NOT NULL,
+	ended_ms      INTEGER,
+	ending        TEXT CHECK (ending IN ('returned', 'crashed', 'aborted')),
+	output        TEXT NOT NULL DEFAULT '',
+	dropped_lines INTEGER NOT NULL DEFAULT 0,
+	dropped_bytes INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (run_id, attempt_no, part_no, number),
+	FOREIGN KEY (run_id, attempt_no, part_no) REFERENCES tool_calls(run_id, attempt_no, part_no),
+	CHECK ((ended_ms IS NULL) = (ending IS NULL))
+) STRICT;
+
+CREATE UNIQUE INDEX one_unended_tool_run ON tool_runs (run_id, attempt_no, part_no) WHERE ended_ms IS NULL;
+`
+
 // openDB opens the database at path and creates the schema in an empty one.
 func openDB(path string) (*sql.DB, error) {
 	// WAL lets iona show read while another process writes. With WAL,
@@ -114,9 +178,10 @@ func openDB(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// ensureSchema creates the schema in an empty database, accepts one at
-// schemaVersion, and refuses anything else. It runs in one transaction, so
-// two processes opening a new database at once create the schema once.
+// ensureSchema creates the schema in an empty database, adds version 2's
+// tables to a version 1 database, accepts one at schemaVersion, and refuses
+// anything else. It runs in one transaction, so two processes opening a
+// database at once create or upgrade it once.
 func ensureSchema(db *sql.DB, path string) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -131,6 +196,11 @@ func ensureSchema(db *sql.DB, path string) error {
 	switch version {
 	case schemaVersion:
 		return nil
+	case 1:
+		if err := upgradeToV2(tx); err != nil {
+			return fmt.Errorf("upgrade %s to schema version 2: %w", path, err)
+		}
+		return tx.Commit()
 	case 0:
 		// Version 0 is SQLite's default, so only an empty database is new.
 		var objects int
@@ -144,13 +214,26 @@ func ensureSchema(db *sql.DB, path string) error {
 		return fmt.Errorf("%s has schema version %d, and this iona knows only version %d", path, version, schemaVersion)
 	}
 
-	if _, err := tx.Exec(schema); err != nil {
+	if _, err := tx.Exec(schemaV1); err != nil {
 		return fmt.Errorf("create the schema in %s: %w", path, err)
 	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-		return fmt.Errorf("set the schema version of %s: %w", path, err)
+	if err := upgradeToV2(tx); err != nil {
+		return fmt.Errorf("create the schema in %s: %w", path, err)
 	}
 	return tx.Commit()
+}
+
+// upgradeToV2 adds schemaV2 to a database at version 1. A run from version 1
+// had no turn limit and was never stopped by an abort mark.
+func upgradeToV2(tx *sql.Tx) error {
+	if _, err := tx.Exec(schemaV2); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) SELECT id, 0 FROM runs`); err != nil {
+		return err
+	}
+	_, err := tx.Exec("PRAGMA user_version = 2")
+	return err
 }
 
 // run is a stored run, as the harness needs it to send the run's request.
