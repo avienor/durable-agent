@@ -33,7 +33,10 @@ type Harness struct {
 	db    *sql.DB
 	dir   string
 	model Model
-	now   func() time.Time // tests replace it
+
+	// The clock, which tests replace.
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) error
 }
 
 // Open opens the database in dir, creating it on first use, and asks m for
@@ -44,7 +47,7 @@ func Open(dir string, m Model) (*Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Harness{db: db, dir: dir, model: m, now: time.Now}, nil
+	return &Harness{db: db, dir: dir, model: m, now: time.Now, sleep: sleep}, nil
 }
 
 // Close closes the database. Call it after every other call has returned.
@@ -102,21 +105,43 @@ func (h *Harness) Ask(ctx context.Context, q Question, out Output) (ID, error) {
 	if err != nil {
 		return ID{}, err
 	}
-	return id, h.turn(ctx, id, r, out)
+	return id, h.turn(ctx, id, r, 1, out)
 }
 
-// turn runs r's one turn and records how it ended.
-func (h *Harness) turn(ctx context.Context, id ID, r run, out Output) error {
+// turn runs r's one turn from attempt n, which has started, until the run
+// ends. Each attempt's end is committed before the next one starts, so a
+// crash at any point leaves a state resume can go on from.
+func (h *Harness) turn(ctx context.Context, id ID, r run, n int, out Output) error {
 	history, err := h.history(id, r)
 	if err != nil {
 		return err
 	}
-	const n = 1 // until retries arrive, a turn has one attempt
-	msg, err := h.attempt(ctx, id, r, n, history, out)
-	if serr := h.endAttempt(r, n, msg, err); serr != nil {
-		return errors.Join(err, serr)
+	for ; ; n++ {
+		msg, err := h.attempt(ctx, id, r, n, history, out)
+		at, retry := h.retryAt(n, msg, err)
+		if serr := h.endAttempt(r, n, msg, err, at); serr != nil {
+			return errors.Join(err, serr)
+		}
+		if !retry {
+			return err
+		}
+		if err := h.next(ctx, r, n, at, err); err != nil {
+			return err
+		}
 	}
-	return err
+}
+
+// next waits until at, then starts attempt n+1 of r. A cancel during the
+// wait ends the run as aborted instead. failure is why attempt n failed.
+func (h *Harness) next(ctx context.Context, r run, n int, at time.Time, failure error) error {
+	if err := h.wait(ctx, at); err != nil {
+		aborted := fmt.Errorf("answer aborted while waiting to retry: %w (last failure: %w)", err, failure)
+		if serr := h.abortRun(r); serr != nil {
+			return errors.Join(aborted, serr)
+		}
+		return aborted
+	}
+	return h.startAttempt(r, n+1)
 }
 
 // attempt sends the request for attempt n of r. Each delta is committed

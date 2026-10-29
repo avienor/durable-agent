@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/avienor/iona/internal/model"
 )
@@ -74,3 +75,24 @@ func open(t *testing.T, m Model) *Harness {
 }
 
 func text(part int, s string) model.TextDelta { return model.TextDelta{Part: part, Text: s} }
+
+// clock is a fake clock: a sleep moves it forward at once and is recorded.
+type clock struct {
+	t     time.Time
+	slept []time.Duration
+}
+
+// useClock gives h a fake clock.
+func useClock(h *Harness) *clock {
+	c := &clock{t: time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)}
+	h.now = func() time.Time { return c.t }
+	h.sleep = func(ctx context.Context, d time.Duration) error {
+		c.slept = append(c.slept, d)
+		c.t = c.t.Add(d)
+		return nil
+	}
+	return c
+}
+
+// errBroken is what the model returns for a stream that broke.
+var errBroken = fmt.Errorf("%w: unexpected EOF", model.ErrBrokenStream)

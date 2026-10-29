@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/avienor/iona/internal/model"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -199,14 +200,19 @@ func (h *Harness) appendDelta(r run, n, seq int, d model.TextDelta) error {
 	return nil
 }
 
-// endAttempt records how attempt n ended, and with it the run, in one
-// commit. Only msg's opaque data is stored: its text is already in deltas,
-// and text that never reached deltas was never shown.
-func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error) error {
+// endAttempt records how attempt n ended in one commit. With a zero retryAt
+// the run ends with it; otherwise the run stays open, and retryAt is when
+// the next attempt may start. Only msg's opaque data is stored: its text is
+// already in deltas, and text that never reached deltas was never shown.
+func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time) error {
 	now := h.now().UnixMilli()
 	var why sql.NullString
 	if failure != nil {
 		why = sql.NullString{String: failure.Error(), Valid: true}
+	}
+	var at sql.NullInt64
+	if !retryAt.IsZero() {
+		at = sql.NullInt64{Int64: retryAt.UnixMilli(), Valid: true}
 	}
 
 	tx, err := h.db.Begin()
@@ -223,18 +229,34 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error) err
 			}
 		}
 	}
-	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ? WHERE run_id = ? AND number = ?`,
-		now, msg.StopReason, why, r.id, n)
+	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ?, retry_at_ms = ? WHERE run_id = ? AND number = ?`,
+		now, msg.StopReason, why, at, r.id, n)
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, now, msg.StopReason, r.id); err != nil {
-		return err
+	if !at.Valid {
+		if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, now, msg.StopReason, r.id); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store the end of the answer: %w", err)
 	}
 	return nil
+}
+
+// startAttempt commits the start of attempt n of r.
+func (h *Harness) startAttempt(r run, n int) error {
+	_, err := h.db.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli())
+	return err
+}
+
+// abortRun ends r as aborted between attempts. Its last attempt keeps the
+// failure it ended with, and the retry time it had no longer means anything:
+// only an open run is resumed.
+func (h *Harness) abortRun(r run) error {
+	_, err := h.db.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = 'aborted' WHERE id = ?`, h.now().UnixMilli(), r.id)
+	return err
 }
 
 // history returns the messages to send for r: every earlier run's question
