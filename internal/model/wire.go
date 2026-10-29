@@ -16,11 +16,35 @@ import (
 // sends; the plan-usage docs reject several others, so there is no way to
 // add one from outside.
 type wireRequest struct {
-	Model        string `json:"model"`
-	Instructions string `json:"instructions,omitempty"`
-	Input        []any  `json:"input"`
-	Store        bool   `json:"store"` // always false: OpenAI keeps nothing
-	Stream       bool   `json:"stream"`
+	Model        string     `json:"model"`
+	Instructions string     `json:"instructions,omitempty"`
+	Input        []any      `json:"input"`
+	Tools        []wireTool `json:"tools,omitempty"`
+	Store        bool       `json:"store"` // always false: OpenAI keeps nothing
+	Stream       bool       `json:"stream"`
+}
+
+type wireTool struct {
+	Type        string          `json:"type"` // "function"
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+	Strict      bool            `json:"strict"`
+}
+
+type functionCall struct {
+	Type      string `json:"type"` // "function_call"
+	ID        string `json:"id,omitempty"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Status    string `json:"status"`
+}
+
+type functionCallOutput struct {
+	Type   string `json:"type"` // "function_call_output"
+	CallID string `json:"call_id"`
+	Output string `json:"output"`
 }
 
 type inputMessage struct {
@@ -54,21 +78,33 @@ func encodeRequest(req Request) ([]byte, error) {
 	}
 
 	input := []any{}
-	for _, m := range req.Messages {
-		input = append(input, encodeMessage(m)...)
+	for _, h := range req.Messages {
+		switch m := h.(type) {
+		case Message:
+			input = append(input, encodeMessage(m)...)
+		case ToolResultMessage:
+			input = append(input, functionCallOutput{Type: "function_call_output", CallID: m.CallID, Output: m.Text})
+		}
+	}
+	var tools []wireTool
+	for _, t := range req.Tools {
+		// Strict: the live check used it, and it makes the model's arguments
+		// match the schema.
+		tools = append(tools, wireTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Parameters, Strict: true})
 	}
 	return json.Marshal(wireRequest{
 		Model:        req.Model,
 		Instructions: req.Instructions,
 		Input:        input,
+		Tools:        tools,
 		Store:        false,
 		Stream:       true,
 	})
 }
 
 // encodeMessage turns a checked message into input items. A user message is
-// one item. An assistant message is one item per text part, because each
-// part came from its own output item and goes back as that item.
+// one item. An assistant message is one item per part, because each part
+// came from its own output item and goes back as that item.
 func encodeMessage(m Message) []any {
 	if m.Role == RoleUser {
 		content := make([]inputText, 0, len(m.Content))
@@ -80,6 +116,13 @@ func encodeMessage(m Message) []any {
 
 	items := make([]any, 0, len(m.Content))
 	for _, p := range m.Content {
+		if c, ok := p.(ToolCall); ok {
+			o, _ := parseOpaque(c.Opaque) // checked; the API takes a call without its item ID
+			items = append(items, functionCall{
+				Type: "function_call", ID: o.ID, CallID: c.ID, Name: c.Name, Arguments: c.Arguments, Status: "completed",
+			})
+			continue
+		}
 		t := p.(Text)
 		o, err := parseOpaque(t.Opaque)
 		if err != nil || o.ID == "" {
@@ -96,9 +139,9 @@ func encodeMessage(m Message) []any {
 	return items
 }
 
-// opaque is what Text.Opaque holds for assistant text: the output item the
-// text came from. pi keeps the same two fields: the phase tells the model
-// whether the text was commentary or its final answer.
+// opaque is what Text.Opaque and ToolCall.Opaque hold: the output item the
+// part came from. pi keeps the same two fields: the phase tells the model
+// whether text was commentary or its final answer. A tool call has no phase.
 type opaque struct {
 	V     int    `json:"v"`
 	ID    string `json:"id"`

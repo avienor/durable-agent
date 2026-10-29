@@ -20,7 +20,17 @@ const baseURL = "https://api.openai.com/v1"
 type Request struct {
 	Model        string
 	Instructions string
-	Messages     []Message // the whole history, read-only during Turn
+	Messages     []HistoryMessage // the whole history, read-only during Turn
+	Tools        []ToolSpec       // the tools the model may call
+}
+
+// ToolSpec declares a tool to the model. Parameters is a JSON schema for
+// the arguments in strict form: every property required, none added, and
+// an optional one typed as nullable.
+type ToolSpec struct {
+	Name        string
+	Description string
+	Parameters  json.RawMessage
 }
 
 // TextDelta is text that arrived for the assistant message: Part is its

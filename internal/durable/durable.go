@@ -237,7 +237,7 @@ func (h *Harness) next(ctx context.Context, r run, n int, at time.Time, failure 
 
 // attempt sends the request for attempt n of r. Each delta is committed
 // before out sees it; if the commit fails, the turn stops.
-func (h *Harness) attempt(ctx context.Context, id ID, r run, n int, history []model.Message, out Output) (model.Message, error) {
+func (h *Harness) attempt(ctx context.Context, id ID, r run, n int, history []model.HistoryMessage, out Output) (model.Message, error) {
 	if out.Begin != nil {
 		if err := out.Begin(id, n); err != nil {
 			return model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}, err

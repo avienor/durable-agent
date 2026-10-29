@@ -89,7 +89,7 @@ func ask(question string) Request {
 	return Request{
 		Model:        "gpt-test",
 		Instructions: "Answer briefly.",
-		Messages:     []Message{UserText(question)},
+		Messages:     []HistoryMessage{UserText(question)},
 	}
 }
 
@@ -167,6 +167,72 @@ func TestTurnSendsAnswersBackAsHistory(t *testing.T) {
 		{"type": "message", "role": "assistant", "id": "msg_1", "phase": "final_answer", "status": "completed",
 		 "content": [{"type": "output_text", "text": "Paris.", "annotations": []}]},
 		{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "And of Italy?"}]}
+	]`)
+}
+
+var readSpec = ToolSpec{
+	Name:        "read",
+	Description: "Read a file.",
+	Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
+}
+
+// A turn's tool calls come back as parts of the message, in output order,
+// each with its function_call item's ID kept as opaque data.
+func TestTurnReturnsToolCalls(t *testing.T) {
+	c, f := newFake(t, stream(t, "tool-calls.sse"))
+
+	req := ask("Read go.mod and GLOSSARY.md.")
+	req.Tools = []ToolSpec{readSpec}
+	msg, err := c.Turn(t.Context(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []Part{
+		Text{Text: "Reading both.", Opaque: `{"v":1,"id":"msg_1","phase":"commentary"}`},
+		ToolCall{ID: "call_1", Name: "read", Arguments: `{"path": "go.mod"}`, Opaque: `{"v":1,"id":"fc_1"}`},
+		ToolCall{ID: "call_2", Name: "read", Arguments: `{"path": "GLOSSARY.md"}`, Opaque: `{"v":1,"id":"fc_2"}`},
+	}
+	if !slices.Equal(msg.Content, want) {
+		t.Errorf("content = %#v\nwant %#v", msg.Content, want)
+	}
+	if n := len(msg.ToolCalls()); n != 2 {
+		t.Errorf("ToolCalls() returned %d calls, want 2", n)
+	}
+	assertJSON(t, f.requests()[0].Body["tools"], `[
+		{"type": "function", "name": "read", "description": "Read a file.", "strict": true,
+		 "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": false}}
+	]`)
+}
+
+// A message's tool calls go back as function_call items in order, and their
+// results follow as function_call_output items in the same order.
+func TestTurnSendsToolCallsAndResultsBack(t *testing.T) {
+	c, f := newFake(t, stream(t, "tool-calls.sse"))
+
+	first := ask("Read go.mod and GLOSSARY.md.")
+	first.Tools = []ToolSpec{readSpec}
+	answer, err := c.Turn(t.Context(), first, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := first
+	second.Messages = append(slices.Clone(first.Messages), answer,
+		ToolResultMessage{CallID: "call_1", Name: "read", Text: "module x"},
+		ToolResultMessage{CallID: "call_2", Name: "read", Text: "error: no such file", IsError: true},
+	)
+	if _, err := c.Turn(t.Context(), second, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	assertJSON(t, f.requests()[1].Body["input"], `[
+		{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Read go.mod and GLOSSARY.md."}]},
+		{"type": "message", "role": "assistant", "id": "msg_1", "phase": "commentary", "status": "completed",
+		 "content": [{"type": "output_text", "text": "Reading both.", "annotations": []}]},
+		{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": "{\"path\": \"go.mod\"}", "status": "completed"},
+		{"type": "function_call", "id": "fc_2", "call_id": "call_2", "name": "read", "arguments": "{\"path\": \"GLOSSARY.md\"}", "status": "completed"},
+		{"type": "function_call_output", "call_id": "call_1", "output": "module x"},
+		{"type": "function_call_output", "call_id": "call_2", "output": "error: no such file"}
 	]`)
 }
 
@@ -377,17 +443,34 @@ func TestTurnWithoutToken(t *testing.T) {
 
 // History that could not have come from Iona is refused before anything is
 // sent.
+func call(id string) ToolCall { return ToolCall{ID: id, Name: "read", Arguments: "{}"} }
+
+func calling(calls ...ToolCall) Message {
+	m := Message{Role: RoleAssistant, StopReason: Stop, Model: "gpt-test"}
+	for _, c := range calls {
+		m.Content = append(m.Content, c)
+	}
+	return m
+}
+
 func TestTurnRefusesBadHistory(t *testing.T) {
-	tests := map[string][]Message{
+	tests := map[string][]HistoryMessage{
 		"no messages":                  nil,
-		"unknown role":                 {{Role: "system", Content: []Part{Text{Text: "Be terse."}}}},
-		"assistant without a stop":     {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, Model: "gpt-test"}},
-		"assistant without a model":    {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, StopReason: Stop}},
-		"user with a stop reason":      {{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, StopReason: Stop}},
-		"user with a model":            {{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, Model: "gpt-test"}},
-		"nil part":                     {{Role: RoleUser, Content: []Part{nil}}},
-		"user text with opaque data":   {{Role: RoleUser, Content: []Part{Text{Text: "Hi", Opaque: `{"v":1,"id":"msg_1"}`}}}},
-		"assistant with broken opaque": {UserText("Hi"), {Role: RoleAssistant, Content: []Part{Text{Text: "Hello", Opaque: "{"}}, StopReason: Stop, Model: "gpt-test"}},
+		"unknown role":                 {Message{Role: "system", Content: []Part{Text{Text: "Be terse."}}}},
+		"assistant without a stop":     {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, Model: "gpt-test"}},
+		"assistant without a model":    {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, StopReason: Stop}},
+		"user with a stop reason":      {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, StopReason: Stop}},
+		"user with a model":            {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, Model: "gpt-test"}},
+		"nil part":                     {Message{Role: RoleUser, Content: []Part{nil}}},
+		"user text with opaque data":   {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi", Opaque: `{"v":1,"id":"msg_1"}`}}}},
+		"assistant with broken opaque": {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello", Opaque: "{"}}, StopReason: Stop, Model: "gpt-test"}},
+		"user with a tool call":        {Message{Role: RoleUser, Content: []Part{call("c1")}}},
+		"tool call without an ID":      {UserText("Hi"), calling(ToolCall{Name: "read"})},
+		"tool call without a result":   {UserText("Hi"), calling(call("c1")), UserText("Go on")},
+		"history ends on a tool call":  {UserText("Hi"), calling(call("c1"))},
+		"result answering no call":     {UserText("Hi"), ToolResultMessage{CallID: "c1", Text: "x"}},
+		"results out of order":         {UserText("Hi"), calling(call("c1"), call("c2")), ToolResultMessage{CallID: "c2"}, ToolResultMessage{CallID: "c1"}},
+		"a result too many":            {UserText("Hi"), calling(call("c1")), ToolResultMessage{CallID: "c1"}, ToolResultMessage{CallID: "c1"}},
 	}
 	for name, history := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -43,7 +43,7 @@ func TestAskContinuesConversation(t *testing.T) {
 	if shown.String() != "Paris!Berlin" {
 		t.Errorf("shown %q, want %q", shown.String(), "Paris!Berlin")
 	}
-	want := []model.Message{
+	want := []model.HistoryMessage{
 		model.UserText("Capital of France?"),
 		assistant("gpt-a", model.Stop, model.Text{Text: "Paris", Opaque: "o0"}, model.Text{Text: "!", Opaque: "o1"}),
 		model.UserText("And Germany?"),

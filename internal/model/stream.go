@@ -28,9 +28,16 @@ type event struct {
 }
 
 type outputItem struct {
-	ID      string `json:"id"`
-	Type    string `json:"type"`
-	Phase   string `json:"phase"`
+	ID    string `json:"id"`
+	Type  string `json:"type"`
+	Phase string `json:"phase"`
+
+	// Set on function_call items.
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+
+	// Set on message items.
 	Content []struct {
 		Type    string `json:"type"`
 		Text    string `json:"text"`
@@ -59,20 +66,27 @@ type wireResponse struct {
 // text received so far is there whenever the stream stops.
 type answer struct {
 	model    string // the slug the request asked for
-	parts    []*textPart
-	byOutput map[int]*textPart // the provider's output_index -> its part
+	parts    []*outPart
+	byOutput map[int]*outPart // the provider's output_index -> its part
 }
 
-type textPart struct {
+// outPart is one part of the message being built: text, or a tool call once
+// its output item is done.
+type outPart struct {
 	index  int // in the message's Content
 	text   strings.Builder
 	opaque string
+	call   *ToolCall // set for a tool call, which has no text
 }
 
 // message returns the assistant message as it stands, stopped for reason.
 func (a *answer) message(reason StopReason) Message {
 	m := Message{Role: RoleAssistant, StopReason: reason, Model: a.model}
 	for _, p := range a.parts {
+		if p.call != nil {
+			m.Content = append(m.Content, *p.call)
+			continue
+		}
 		m.Content = append(m.Content, Text{Text: p.text.String(), Opaque: p.opaque})
 	}
 	return m
@@ -80,15 +94,17 @@ func (a *answer) message(reason StopReason) Message {
 
 // part returns the part for the provider's output index, adding it on first
 // use. Iona numbers parts by their place in the message: output items it
-// does not keep, such as reasoning, take no number.
-func (a *answer) part(output int) *textPart {
+// does not keep, such as reasoning, take no number. A tool call takes its
+// number when its item is done, so a call the stream cut off leaves no gap
+// before the parts that follow.
+func (a *answer) part(output int) *outPart {
 	if p, ok := a.byOutput[output]; ok {
 		return p
 	}
 	if a.byOutput == nil {
-		a.byOutput = map[int]*textPart{}
+		a.byOutput = map[int]*outPart{}
 	}
-	p := &textPart{index: len(a.parts)}
+	p := &outPart{index: len(a.parts)}
 	a.parts = append(a.parts, p)
 	a.byOutput[output] = p
 	return p
@@ -97,7 +113,7 @@ func (a *answer) part(output int) *textPart {
 // add appends text to the part and then hands it to onText: the message
 // already holds a delta when onText sees it, so a failing onText loses
 // nothing that it was shown.
-func (a *answer) add(p *textPart, text string, onText func(TextDelta) error) error {
+func (a *answer) add(p *outPart, text string, onText func(TextDelta) error) error {
 	if text == "" {
 		return nil
 	}
@@ -147,8 +163,17 @@ func (a *answer) apply(ev event, requestID string, onText func(TextDelta) error)
 	case "response.output_text.delta", "response.refusal.delta":
 		return false, a.add(a.part(ev.OutputIndex), ev.Delta, onText)
 	case "response.output_item.done":
-		if ev.Item != nil && ev.Item.Type == "message" {
+		switch {
+		case ev.Item == nil:
+		case ev.Item.Type == "message":
 			return false, a.finish(a.part(ev.OutputIndex), *ev.Item, onText)
+		case ev.Item.Type == "function_call":
+			// Only a whole call becomes a part: its arguments are useless
+			// until they are complete.
+			it := ev.Item
+			a.part(ev.OutputIndex).call = &ToolCall{
+				ID: it.CallID, Name: it.Name, Arguments: it.Arguments, Opaque: encodeOpaque(it.ID, ""),
+			}
 		}
 	case "response.completed":
 		return true, nil
@@ -176,7 +201,7 @@ func (a *answer) apply(ev event, requestID string, onText func(TextDelta) error)
 // the ID and phase OpenAI needs when the text is sent back. Text the deltas
 // missed still reaches onText. Text that contradicts the deltas is an
 // error, since onText (and in M3, storage) has already seen the deltas.
-func (a *answer) finish(p *textPart, item outputItem, onText func(TextDelta) error) error {
+func (a *answer) finish(p *outPart, item outputItem, onText func(TextDelta) error) error {
 	p.opaque = encodeOpaque(item.ID, item.Phase)
 	full, have := item.text(), p.text.String()
 	if !strings.HasPrefix(full, have) {

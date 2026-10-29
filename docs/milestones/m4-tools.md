@@ -68,6 +68,14 @@ The roadmap planned the loop as M5. It moved here because a run stopped between 
   - Asked to read two files at once, the model put two `function_call` items in one turn. Their outputs, sent back in call order, were accepted, and the answer used both.
   - No reasoning item arrived, even with `reasoning.effort: "high"` and `include: ["reasoning.encrypted_content"]`. Tool calls therefore go back without one, and storing thinking stays out of scope.
   - `function_call_output` has no error field. An error result reaches the model only through its text.
+- **The Go shape.** Two designs were sketched. Codex's kept explicit `turns` tables, let every tool call commit its own rows, and stored a bounded output snapshot. Ours grew M3's tables by three and had one goroutine commit everything. The chosen design is ours, with four parts taken from Codex's:
+  - **One writer.** Tool goroutines never touch the database. They send output and their end on a channel, and the goroutine that runs the run commits it and only then calls `Output`. `Output` is therefore still called on the caller's goroutine, as in M3.
+  - **Turns are derived, not stored.** An attempt that stopped with tool calls ends a turn. A pure function reads a run's stored state and returns what happens next: send an attempt, wait to retry, run the calls that have no intent, or end the run. `Ask` and `Resume` both loop over it, so a crash anywhere leaves a state it already handles.
+  - **Taken from Codex's: the abort mark is committed first.** Ctrl-C commits "abort requested" on the run before stopping anything. Without it, a crash after Ctrl-C but before the final commit would look like a crash in a tool call, and resume would request another turn of a run the user stopped. pi commits `abortRequested` first for the same reason.
+  - **Taken from Codex's: the turn limit is stored with the run**, so a resumed run keeps the limit it started with.
+  - **Taken from Codex's: a tool result is its own type**, `model.ToolResultMessage`, not a `Message` with a third role, because a result has no stop reason or model. `Request.Messages` holds either kind through the `model.HistoryMessage` interface.
+  - **Taken from Codex's: stored output is bounded.** Each run of a call keeps one row of at most 50 KiB, rewritten as output arrives, so a command that prints gigabytes does not fill the database.
+  - **Packages.** `internal/tool` holds the `Tool` type, the result format the model reads, and the four built-in tools. `durable.Open` takes the tools and the turn limit in a `Config`.
 
 ## Status
 

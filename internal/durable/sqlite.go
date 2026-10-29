@@ -290,7 +290,7 @@ func (h *Harness) abortRun(r run) error {
 
 // history returns the messages to send for r: every earlier run's question
 // and answer, then r's question. A run's answer is its last attempt.
-func (h *Harness) history(id ID, r run) ([]model.Message, error) {
+func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 	type ended struct {
 		id       int64
 		question string
@@ -320,7 +320,7 @@ func (h *Harness) history(id ID, r run) ([]model.Message, error) {
 		return nil, err
 	}
 
-	var msgs []model.Message
+	var msgs []model.HistoryMessage
 	for _, e := range earlier {
 		answer, err := h.message(e.id, e.attempt, e.model, e.reason)
 		if err != nil {
