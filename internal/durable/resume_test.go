@@ -94,6 +94,40 @@ func TestResumeWaitsOnlyWhatIsLeft(t *testing.T) {
 	}
 }
 
+// A Resume cancelled after the retry time has passed still ends the run as
+// aborted: it does not start an attempt, and the cut-off answer stays the
+// run's answer.
+func TestResumeCancelledAfterBackoff(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
+		{deltas: []model.TextDelta{text(0, "Paris")}},
+	}}
+	h := open(t, m)
+	c := useClock(h)
+	h.sleep = func(context.Context, time.Duration) error {
+		c.t = c.t.Add(time.Hour)
+		panic("crash during the backoff")
+	}
+	id := askCrashing(t, h)
+
+	h.sleep = sleep
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if found, err := h.Resume(ctx, id, Output{}); !found || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Resume = %v, %v; want true and the cancel", found, err)
+	}
+	if len(m.requests) != 1 {
+		t.Errorf("sent %d requests, want only the first attempt's", len(m.requests))
+	}
+	conv, err := h.Read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, ok := conv.Runs[0].Answer(); !ok || answer.StopReason != model.StopAborted || answer.Text() != "Pa" {
+		t.Errorf("Answer() = %+v, %v; want the cut-off %q, aborted", answer, ok, "Pa")
+	}
+}
+
 // Five crashes in a row use up the turn's attempts: the fifth Resume ends
 // the run with an error, and the conversation can go on.
 func TestResumeGivesUpAfterFiveCrashes(t *testing.T) {

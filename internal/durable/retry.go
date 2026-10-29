@@ -54,7 +54,7 @@ func (h *Harness) wait(ctx context.Context, until time.Time) error {
 
 func sleep(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
-		return nil
+		return ctx.Err()
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
