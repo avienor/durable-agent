@@ -12,6 +12,18 @@ _Avoid_: turn (for the whole exchange), request
 One response from the model, together with the tool calls in that response.
 _Avoid_: model call, step, iteration
 
+**Conversation**:
+The stored record of messages between the user and the model, which later runs continue.
+_Avoid_: session, thread, chat
+
+**Attempt**:
+One request for a turn. A turn that fails and is retried has several attempts. Only the last one becomes the turn's message.
+_Avoid_: try, retry (for the request itself)
+
+**Commit**:
+One all-or-nothing write to the store. Nothing is shown to the user before the commit that holds it is stored.
+_Avoid_: save, flush
+
 **Message**:
 One utterance in a conversation, from either the user or the assistant (the model).
 _Avoid_: item, entry (for this meaning)
