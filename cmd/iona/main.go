@@ -256,10 +256,10 @@ func indent(s, prefix string) string {
 // stdout also holds the failed attempt's text; the "retrying" line on stderr
 // marks where it stopped.
 type printer struct {
-	id      durable.ID      // the conversation, once known
-	named   bool            // its ID is printed
-	midLine bool            // the last text printed did not end its line
-	shown   map[string]bool // calls whose output was printed
+	id    durable.ID      // the conversation, once known
+	named bool            // its ID is printed
+	open  io.Writer       // the stream whose last line has not ended; nil if none
+	shown map[string]bool // calls whose output was printed
 }
 
 func (p *printer) output() durable.Output {
@@ -327,16 +327,21 @@ func (p *printer) write(w io.Writer, text string) error {
 	if text == "" {
 		return nil
 	}
-	p.midLine = !strings.HasSuffix(text, "\n")
+	p.open = nil
+	if !strings.HasSuffix(text, "\n") {
+		p.open = w
+	}
 	_, err := io.WriteString(w, text)
 	return err
 }
 
-// endLine ends the last line printed, if it has not ended.
+// endLine ends the last line printed, on the stream it was printed to, if
+// it has not ended. The model's text goes to stdout and a call's output to
+// stderr, and either may be redirected.
 func (p *printer) endLine() {
-	if p.midLine {
-		fmt.Println()
-		p.midLine = false
+	if p.open != nil {
+		fmt.Fprintln(p.open)
+		p.open = nil
 	}
 }
 
