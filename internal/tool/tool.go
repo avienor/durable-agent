@@ -101,8 +101,12 @@ var files struct {
 
 // lockFile locks path, which resolve returned, and returns the unlock.
 func lockFile(path string) (unlock func()) {
-	// A symlink and its target are one file. A path that does not exist yet
-	// is its own key.
+	// "f" and its absolute path are one file: path is relative when env.Dir
+	// is empty. A symlink and its target are one file too. A path that does
+	// not exist yet is its own key.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	if real, err := filepath.EvalSymlinks(path); err == nil {
 		path = real
 	}

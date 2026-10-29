@@ -304,15 +304,21 @@ func TestCancelledWriteAndEditChangeNothing(t *testing.T) {
 }
 
 // Parallel edits of one file each land: none reads the file between
-// another's read and write.
+// another's read and write, even when some name it by a relative path
+// and some by its absolute one.
 func TestParallelEditsOfOneFile(t *testing.T) {
 	dir := t.TempDir()
+	t.Chdir(dir) // with no Env.Dir, a relative path is relative to the process
 	os.WriteFile(filepath.Join(dir, "f"), []byte("END\n"), 0o644)
 	var wg sync.WaitGroup
 	for i := range 50 {
+		path := "f"
+		if i%2 == 1 {
+			path = filepath.Join(dir, "f")
+		}
 		wg.Go(func() {
-			args := fmt.Sprintf(`{"path": "f", "old_text": "END", "new_text": "edit %d\nEND"}`, i)
-			if _, err := run(t, t.Context(), Edit, dir, args); err != nil {
+			args := fmt.Sprintf(`{"path": %q, "old_text": "END", "new_text": "edit %d\nEND"}`, path, i)
+			if _, err := run(t, t.Context(), Edit, "", args); err != nil {
 				t.Error(err)
 			}
 		})
