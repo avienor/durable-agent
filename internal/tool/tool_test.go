@@ -256,8 +256,11 @@ func TestWriteAndEdit(t *testing.T) {
 	if _, err := run(t, t.Context(), Write, dir, `{"path": "a/b.txt", "content": "hello world\nhello again\n"}`); err != nil {
 		t.Fatal(err)
 	}
+	os.WriteFile(filepath.Join(dir, "aaa"), []byte("aaa"), 0o644)
 	for _, tt := range []struct{ args, err string }{
-		{`{"path": "a/b.txt", "old_text": "hello", "new_text": "bye"}`, "occurs 2 times"},
+		{`{"path": "a/b.txt", "old_text": "hello", "new_text": "bye"}`, "occurs more than once"},
+		// The two matches overlap: "aa" starts at 0 and at 1.
+		{`{"path": "aaa", "old_text": "aa", "new_text": "b"}`, "occurs more than once"},
 		{`{"path": "a/b.txt", "old_text": "missing", "new_text": "x"}`, "does not occur"},
 		{`{"path": "a/b.txt", "old_text": "hello world", "new_text": "bye world"}`, ""},
 	} {

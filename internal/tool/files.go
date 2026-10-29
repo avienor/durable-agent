@@ -114,14 +114,17 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	if err != nil {
 		return err
 	}
-	switch n := strings.Count(string(data), a.OldText); n {
-	case 1:
-	case 0:
+	text := string(data)
+	i := strings.Index(text, a.OldText)
+	switch {
+	case i < 0:
 		return fmt.Errorf("old_text does not occur in %s", a.Path)
-	default:
-		return fmt.Errorf("old_text occurs %d times in %s; include more of the text around it", n, a.Path)
+	// Searching from i+1, not from the end of the match, also finds a
+	// second match that overlaps the first, which strings.Count skips.
+	case strings.Contains(text[i+1:], a.OldText):
+		return fmt.Errorf("old_text occurs more than once in %s; include more of the text around it", a.Path)
 	}
-	edited := strings.Replace(string(data), a.OldText, a.NewText, 1)
+	edited := text[:i] + a.NewText + text[i+len(a.OldText):]
 	if err := ctx.Err(); err != nil {
 		return err // as in write: the last moment before the file changes
 	}
