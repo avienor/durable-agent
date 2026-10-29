@@ -201,22 +201,24 @@ func show(arg string) error {
 	}
 	for _, r := range c.Runs {
 		fmt.Printf("user: %s\n", r.Question.Text())
+		answer, ok := r.Answer()
 		for i, turn := range r.Turns {
 			for n, a := range turn.Attempts {
 				if a.Failure != "" {
 					fmt.Printf("  attempt %d failed: %s\n", n+1, a.Failure)
 				}
 			}
-			if i == len(r.Turns)-1 {
+			last := turn.Attempts[len(turn.Attempts)-1].Answer
+			// An unfinished run's last turn is shown when it stopped to call
+			// tools, so a call that is running or was cut off shows too.
+			if i == len(r.Turns)-1 && (ok || last.StopReason != model.Stop) {
 				break // the answer, below
 			}
-			last := turn.Attempts[len(turn.Attempts)-1].Answer
 			if text := last.Text(); text != "" {
 				fmt.Printf("assistant (%s): %s\n", last.Model, text)
 			}
 			showCalls(turn.Calls)
 		}
-		answer, ok := r.Answer()
 		if !ok {
 			fmt.Printf("assistant: unfinished; run iona resume %s\n", id)
 			continue
