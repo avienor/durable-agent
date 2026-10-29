@@ -154,9 +154,8 @@ func ask(ctx context.Context, args []string) error {
 	}
 	defer h.Close()
 
-	var p printer
-	// A new conversation's ID is printed by Begin; explain needs only the
-	// ID given with -c.
+	p := printer{id: id} // a new conversation's ID comes with Begin
+	// explain needs only the ID given with -c.
 	_, err = h.Ask(ctx, durable.Question{Conversation: id, Text: question, Model: *slug}, p.output())
 	p.endLine()
 	return explain(id, err)
@@ -174,7 +173,7 @@ func resume(ctx context.Context, arg string) error {
 	}
 	defer h.Close()
 
-	var p printer
+	p := printer{id: id}
 	found, err := h.Resume(ctx, id, p.output())
 	p.endLine()
 	if err == nil && !found {
@@ -257,7 +256,8 @@ func indent(s, prefix string) string {
 // stdout also holds the failed attempt's text; the "retrying" line on stderr
 // marks where it stopped.
 type printer struct {
-	named   bool            // the conversation's ID is printed
+	id      durable.ID      // the conversation, once known
+	named   bool            // its ID is printed
 	midLine bool            // the last text printed did not end its line
 	shown   map[string]bool // calls whose output was printed
 }
@@ -265,13 +265,9 @@ type printer struct {
 func (p *printer) output() durable.Output {
 	return durable.Output{
 		Begin: func(id durable.ID, attempt int) error {
-			if !p.named {
-				p.named = true
-				_, err := fmt.Fprintln(os.Stderr, "conversation", id)
-				return err
-			}
-			if attempt == 1 {
-				return nil // a new turn
+			p.id = id
+			if err := p.name(); err != nil || attempt == 1 {
+				return err // a new turn needs no line of its own
 			}
 			p.endLine()
 			_, err := fmt.Fprintf(os.Stderr, "retrying: attempt %d\n", attempt)
@@ -281,6 +277,10 @@ func (p *printer) output() durable.Output {
 			return p.write(os.Stdout, d.Text)
 		},
 		Call: func(c model.ToolCall) error {
+			// A resumed run may call a tool before it sends any attempt.
+			if err := p.name(); err != nil {
+				return err
+			}
 			p.endLine()
 			_, err := fmt.Fprintf(os.Stderr, "→ %s %s\n", c.Name, c.Arguments)
 			return err
@@ -310,6 +310,16 @@ func (p *printer) output() durable.Output {
 			return nil
 		},
 	}
+}
+
+// name prints the conversation's ID the first time it is known.
+func (p *printer) name() error {
+	if p.named || p.id == (durable.ID{}) {
+		return nil
+	}
+	p.named = true
+	_, err := fmt.Fprintln(os.Stderr, "conversation", p.id)
+	return err
 }
 
 // write prints text to w, keeping track of whether it ended its line.
