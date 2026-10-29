@@ -16,11 +16,12 @@ import (
 	"strings"
 
 	"github.com/avienor/iona/internal/auth"
+	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/home"
 	"github.com/avienor/iona/internal/model"
 )
 
-const usage = "usage: iona login | iona logout | iona models | iona ask [-model slug] question"
+const usage = "usage: iona login | iona logout | iona models | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
 
 // defaultModel is the model iona ask uses without -model: the one in
 // OpenAI's plan-usage example. iona models lists the others.
@@ -41,8 +42,15 @@ func run(args []string) error {
 		return errors.New(usage)
 	}
 	cmd, rest := args[0], args[1:]
-	if cmd != "ask" && len(rest) > 0 {
-		return errors.New(usage)
+	switch cmd {
+	case "login", "logout", "models":
+		if len(rest) != 0 {
+			return errors.New(usage)
+		}
+	case "show", "resume":
+		if len(rest) != 1 {
+			return errors.New(usage)
+		}
 	}
 
 	// Ctrl-C cancels ctx, so a waiting login stops and frees its port, and
@@ -59,6 +67,10 @@ func run(args []string) error {
 		return models(ctx)
 	case "ask":
 		return ask(ctx, rest)
+	case "show":
+		return show(rest[0])
+	case "resume":
+		return resume(ctx, rest[0])
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
@@ -112,12 +124,14 @@ func models(ctx context.Context) error {
 	return nil
 }
 
-// ask prints the answer as it streams in. Text that arrived stays printed
+// ask asks a question in a new conversation, or with -c in an existing one,
+// and prints the answer as it streams in. Text that arrived stays printed
 // whatever stops the answer; the error then says why it stopped.
 func ask(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the error returned below says it once
 	slug := flags.String("model", defaultModel, "the model to ask; iona models lists them")
+	conv := flags.String("c", "", "the conversation to continue")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
 	}
@@ -125,25 +139,141 @@ func ask(ctx context.Context, args []string) error {
 	if question == "" {
 		return errors.New(usage)
 	}
+	var id durable.ID
+	if *conv != "" {
+		var err error
+		if id, err = durable.ParseID(*conv); err != nil {
+			return err
+		}
+	}
 
-	c, err := client()
+	h, err := harness()
 	if err != nil {
 		return err
 	}
-	answer, err := c.Turn(ctx, model.Request{
-		Model:    *slug,
-		Messages: []model.Message{model.UserText(question)},
-	}, func(d model.TextDelta) error {
-		_, err := io.WriteString(os.Stdout, d.Text)
+	defer h.Close()
+
+	var p printer
+	// A new conversation's ID is printed by Begin; explain needs only the
+	// ID given with -c.
+	_, err = h.Ask(ctx, durable.Question{Conversation: id, Text: question, Model: *slug}, p.output())
+	p.endLine()
+	return explain(id, err)
+}
+
+// resume finishes a run that a crash cut off and prints the rest of it.
+func resume(ctx context.Context, arg string) error {
+	id, err := durable.ParseID(arg)
+	if err != nil {
 		return err
-	})
-	if answer.Text() != "" {
+	}
+	h, err := harness()
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+
+	var p printer
+	found, err := h.Resume(ctx, id, p.output())
+	p.endLine()
+	if err == nil && !found {
+		fmt.Println("nothing to resume")
+	}
+	return explain(id, err)
+}
+
+// show prints a conversation: each question, the attempts that failed to
+// answer it, and the answer.
+func show(arg string) error {
+	id, err := durable.ParseID(arg)
+	if err != nil {
+		return err
+	}
+	h, err := harness()
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+
+	c, err := h.Read(id)
+	if err != nil {
+		return err
+	}
+	for _, r := range c.Runs {
+		fmt.Printf("user: %s\n", r.Question.Text())
+		for i, a := range r.Attempts {
+			if a.Failure != "" {
+				fmt.Printf("  attempt %d failed: %s\n", i+1, a.Failure)
+			}
+		}
+		answer, ok := r.Answer()
+		if !ok {
+			fmt.Printf("assistant: unfinished; run iona resume %s\n", id)
+			continue
+		}
+		fmt.Printf("assistant (%s, %s): %s\n", answer.Model, answer.StopReason, answer.Text())
+	}
+	return nil
+}
+
+// printer shows a run as it goes: the conversation's ID and each retry on
+// stderr, the answer on stdout, so that redirecting stdout keeps only the
+// answer.
+type printer struct {
+	midLine bool // stdout has text after its last newline
+}
+
+func (p *printer) output() durable.Output {
+	return durable.Output{
+		Begin: func(id durable.ID, attempt int) error {
+			if attempt == 1 {
+				_, err := fmt.Fprintln(os.Stderr, "conversation", id)
+				return err
+			}
+			p.endLine()
+			_, err := fmt.Fprintf(os.Stderr, "retrying: attempt %d\n", attempt)
+			return err
+		},
+		Text: func(d model.TextDelta) error {
+			if d.Text == "" {
+				return nil
+			}
+			p.midLine = !strings.HasSuffix(d.Text, "\n")
+			_, err := io.WriteString(os.Stdout, d.Text)
+			return err
+		},
+	}
+}
+
+// endLine ends the answer's last line, if it has one.
+func (p *printer) endLine() {
+	if p.midLine {
 		fmt.Println()
+		p.midLine = false
 	}
-	if errors.Is(err, model.ErrUsageLimit) {
+}
+
+// explain adds to err what the user can do about it.
+func explain(id durable.ID, err error) error {
+	switch {
+	case errors.Is(err, model.ErrUsageLimit):
 		return fmt.Errorf("%w\nSee your usage at %s", err, usageURL)
+	case errors.Is(err, durable.ErrUnfinishedRun):
+		return fmt.Errorf("%w; run iona resume %s", err, id)
+	default:
+		return err
 	}
-	return err
+}
+
+// harness opens the durable harness in Iona's directory. Its model client
+// signs requests with the stored tokens, but asks for them only when it
+// sends one, so show works signed out.
+func harness() (*durable.Harness, error) {
+	dir, err := home.Dir()
+	if err != nil {
+		return nil, err
+	}
+	return durable.Open(dir, model.New(auth.NewStore(dir).AccessToken))
 }
 
 // client returns a model client that signs its requests with the stored

@@ -109,6 +109,8 @@ func (h *Harness) Ask(ctx context.Context, q Question, out Output) (ID, error) {
 	id, create := q.Conversation, false
 	if id == (ID{}) {
 		id, create = newID(), true
+	} else if err := exists(h.db, id); err != nil {
+		return ID{}, err // before lock, which would create a lock file
 	}
 	unlock, err := h.lock(id)
 	if err != nil {
@@ -131,6 +133,9 @@ func (h *Harness) Ask(ctx context.Context, q Question, out Output) (ID, error) {
 // Resume can itself crash at any point and be run again: each step is
 // committed, and the next Resume goes on from the last one.
 func (h *Harness) Resume(ctx context.Context, id ID, out Output) (found bool, err error) {
+	if err := exists(h.db, id); err != nil {
+		return false, err // before lock, which would create a lock file
+	}
 	unlock, err := h.lock(id)
 	if err != nil {
 		return false, err
