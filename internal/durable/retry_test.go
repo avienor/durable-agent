@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/internal/tool"
 )
 
 // A turn that fails with retryable errors is asked again after each backoff,
@@ -139,5 +141,31 @@ func TestAskAbortedDuringBackoff(t *testing.T) {
 	}
 	if got, want := m.requests[1].Messages[1], assistant("gpt-a", model.StopAborted, model.Text{Text: "Pa"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("history holds %+v, want %+v", got, want)
+	}
+}
+
+// A stream can break after a whole tool call arrived. That call never runs,
+// so it has a result saying so, and a Ctrl-C during the backoff leaves a
+// history the next question can send.
+func TestAskAbortedDuringBackoffAfterACall(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{callTo("c1", "echo", "hi")}, reason: model.StopError, err: errBroken},
+		{deltas: []model.TextDelta{text(0, "Berlin")}},
+	}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
+	useClock(h)
+	h.sleep = func(context.Context, time.Duration) error { return context.Canceled }
+
+	id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Ask err = %v, want the cancel", err)
+	}
+	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
+		t.Fatalf("Ask -c after the abort: %v", err)
+	}
+	history := m.requests[1].Messages
+	res, ok := history[2].(model.ToolResultMessage)
+	if !ok || res.CallID != "c1" || !res.IsError || !strings.Contains(res.Text, errCallNotRun.Error()) {
+		t.Errorf("after the call comes %+v, want a result saying c1 did not run", history[2])
 	}
 }

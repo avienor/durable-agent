@@ -157,10 +157,11 @@ func (h *Harness) startAttempt(r run, n int) error {
 // endAttempt records how attempt n ended in one commit, with its tool calls,
 // and reports whether the run ended with it. With a nonzero retryAt another
 // attempt follows; a message that stopped with tool calls goes on to run
-// them. Otherwise the run ends, and calls of a message that did not stop get
-// results saying they never ran, so every call in history has one. Only
-// msg's opaque data and calls are stored: its text is already in deltas,
-// and text that never reached deltas was never shown.
+// them. Otherwise the run ends. Calls of a message that did not stop never
+// run, even when another attempt follows, so they get results saying so at
+// once: a run can still end with this attempt, and every call in history
+// needs a result. Only msg's opaque data and calls are stored: its text is
+// already in deltas, and text that never reached deltas was never shown.
 func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time) (ended bool, err error) {
 	now := h.now().UnixMilli()
 	var why sql.NullString
@@ -192,7 +193,7 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 		case model.ToolCall:
 			var result sql.NullString
 			var isError sql.NullInt64
-			if ended {
+			if msg.StopReason != model.Stop {
 				res := tool.Result(p, tool.Output{}, errCallNotRun)
 				result, isError = sql.NullString{String: res.Text, Valid: true}, sql.NullInt64{Int64: 1, Valid: true}
 			}
