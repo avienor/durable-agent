@@ -21,7 +21,7 @@ type job struct {
 	number  int // of its run: 1, or more after a crash
 	buf     *tool.Buffer
 	dirty   bool   // buf holds output not yet committed
-	unshown []byte // committed output not yet given to Output
+	unshown []byte // output not yet given to Output; unbounded, unlike buf
 }
 
 // event is what a call's goroutine sends: output it wrote, or its end.
@@ -48,7 +48,8 @@ func (w eventWriter) Write(p []byte) (int, error) {
 // runTools runs the calls of attempt a that have no result, in parallel,
 // and returns when each has one. Only this goroutine commits: the calls'
 // goroutines send it their output and their end. Output is committed every
-// outputEvery and given to out after its commit.
+// outputEvery and given to out after that commit. Only the bounded part of
+// it is stored, but out gets all of it, as a terminal would.
 //
 // When ctx is cancelled or out fails, the run stops: the abort mark is
 // committed first, then the calls are stopped, then one commit gives each
@@ -214,8 +215,8 @@ func show[T any](f func(T) error, v T) error {
 	return f(v)
 }
 
-// showOutput gives out the output of j that has been committed and not yet
-// shown.
+// showOutput gives out the output of j that arrived before its last commit
+// and has not been shown.
 func showOutput(out Output, j *job) error {
 	if j.dirty || len(j.unshown) == 0 {
 		return nil // not committed yet, or nothing new

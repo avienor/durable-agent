@@ -21,7 +21,7 @@ One request for a turn. A turn that fails and is retried has several attempts. O
 _Avoid_: try, retry (for the request itself)
 
 **Commit**:
-One all-or-nothing write to the store. Nothing is shown to the user before the commit that holds it is stored.
+One all-or-nothing write to the store. Nothing is shown to the user before the commit that holds it is stored. A tool call's output is the one exception: it is shown after the commit of the output that arrived with it, but only its bounded part is stored.
 _Avoid_: save, flush
 
 **Message**:

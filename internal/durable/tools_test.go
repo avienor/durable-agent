@@ -108,6 +108,36 @@ func TestRunWithTools(t *testing.T) {
 	}
 }
 
+// A call's output is shown in full, as a terminal would show it, while the
+// model reads and the store keeps only its bounded end.
+func TestOutputShownInFullStoredBounded(t *testing.T) {
+	printed := strings.Repeat("first\n", 10_000) + strings.Repeat("last\n", 10_000)
+	loud := fakeTool("loud", tool.Unsafe, func(_ context.Context, _ string, out io.Writer) error {
+		_, err := io.WriteString(out, printed)
+		return err
+	})
+	loud.Keep = tool.Tail
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{callTo("c1", "loud", "{}")}},
+		{deltas: []model.TextDelta{text(0, "Done.")}},
+	}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{loud}})
+
+	var shown strings.Builder
+	out := Output{Output: func(_, text string) error { shown.WriteString(text); return nil }}
+	if _, err := h.Ask(t.Context(), Question{Text: "Be loud.", Model: "gpt-a"}, out); err != nil {
+		t.Fatal(err)
+	}
+
+	if shown.String() != printed {
+		t.Errorf("shown %d bytes, want all %d printed", shown.Len(), len(printed))
+	}
+	res := m.requests[1].Messages[2].(model.ToolResultMessage)
+	if strings.Contains(res.Text, "first") || !strings.Contains(res.Text, "output truncated") {
+		t.Errorf("the model read %d bytes starting %q, want only the bounded end and a note", len(res.Text), res.Text[:20])
+	}
+}
+
 // Calls of one turn run at once, and their results reach the model in the
 // order of the calls, whatever order they finish in.
 func TestParallelCallsKeepCallOrder(t *testing.T) {
