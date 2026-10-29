@@ -175,8 +175,9 @@ func TestTurnKeepsPartialAnswer(t *testing.T) {
 	tests := []struct {
 		fixture string
 		code    string // the server's error code, if it sent one
+		broken  bool   // the stream broke, rather than the server reporting a failure
 	}{
-		{fixture: "interrupted.sse"},
+		{fixture: "interrupted.sse", broken: true},
 		{fixture: "incomplete.sse"},
 		{fixture: "failed.sse", code: "subscription_sharing_usage_limit_exceeded"},
 		{fixture: "error-event.sse", code: "server_error"},
@@ -195,6 +196,9 @@ func TestTurnKeepsPartialAnswer(t *testing.T) {
 			}
 			if len(deltas) != 1 {
 				t.Errorf("onText got %v, want the one delta that arrived", deltas)
+			}
+			if errors.Is(err, ErrBrokenStream) != tt.broken {
+				t.Errorf("errors.Is(err, ErrBrokenStream) = %v, want %v (err = %v)", !tt.broken, tt.broken, err)
 			}
 
 			if tt.code == "" {
@@ -343,8 +347,8 @@ func TestTurnStopsWhenOnTextFails(t *testing.T) {
 		calls++
 		return errFull
 	})
-	if !errors.Is(err, errFull) {
-		t.Errorf("err = %v, want it to wrap onText's error", err)
+	if !errors.Is(err, errFull) || errors.Is(err, ErrBrokenStream) {
+		t.Errorf("err = %v, want it to wrap onText's error and not be a broken stream", err)
 	}
 	if calls != 1 {
 		t.Errorf("onText called %d times, want 1", calls)

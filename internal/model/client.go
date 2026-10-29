@@ -35,6 +35,12 @@ var ErrUsageLimit = errors.New("ChatGPT plan usage limit reached")
 
 const codeUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
+// ErrBrokenStream matches a stream that broke, ended early or could not be
+// parsed before the response ended. The server said nothing about why, so
+// asking again may work. It never matches an error the server reported or
+// one onText returned.
+var ErrBrokenStream = errors.New("broken stream")
+
 // Error is a failure the server reported, before or during the stream.
 type Error struct {
 	HTTPStatus int    // 200 when the failure arrived mid-stream

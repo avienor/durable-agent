@@ -117,7 +117,7 @@ func (a *answer) read(ctx context.Context, resp *http.Response, onText func(Text
 	requestID := requestID(resp.Header)
 	for data, err := range events(resp.Body) {
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %w", ErrBrokenStream, err)
 		}
 		// Stop at once on cancel: the body may hold more buffered events,
 		// and onText must not see any of them.
@@ -126,14 +126,14 @@ func (a *answer) read(ctx context.Context, resp *http.Response, onText func(Text
 		}
 		var ev event
 		if err := json.Unmarshal(data, &ev); err != nil {
-			return fmt.Errorf("decode stream event: %w", err)
+			return fmt.Errorf("%w: decode stream event: %w", ErrBrokenStream, err)
 		}
 		done, err := a.apply(ev, requestID, onText)
 		if done || err != nil {
 			return err
 		}
 	}
-	return fmt.Errorf("stream ended before the answer was complete (request ID %s): %w", requestID, io.ErrUnexpectedEOF)
+	return fmt.Errorf("%w: it ended before the answer was complete (request ID %s): %w", ErrBrokenStream, requestID, io.ErrUnexpectedEOF)
 }
 
 // apply handles one event. done reports that the response has ended; err is
