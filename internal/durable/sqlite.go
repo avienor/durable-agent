@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -88,9 +89,17 @@ func openDB(path string) (*sql.DB, error) {
 	// ~1.4ms (BenchmarkDeltaCommit). SQLite leaves foreign keys off unless
 	// asked. _txlock=immediate takes the write lock at BEGIN, so a second
 	// writer waits there (up to busy_timeout) instead of failing halfway
-	// through its transaction.
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
-	db, err := sql.Open("sqlite", dsn)
+	// through its transaction. url.URL escapes the path, so a '#', '?' or
+	// '%' in it stays part of the file's name instead of becoming URI syntax.
+	// OmitHost leaves out "//", after which SQLite would read the first part
+	// of a relative path as a host.
+	dsn := url.URL{
+		Scheme:   "file",
+		OmitHost: true,
+		Path:     path,
+		RawQuery: "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate",
+	}
+	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -48,10 +49,13 @@ type Harness struct {
 	sleep func(context.Context, time.Duration) error
 }
 
-// Open opens the database in dir, creating it on first use, and asks m for
+// Open opens the database in dir, creating both on first use, and asks m for
 // answers. Open does not call m, so a harness that only reads needs no
 // sign-in.
 func Open(dir string, m Model) (*Harness, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
 	db, err := openDB(filepath.Join(dir, "iona.db"))
 	if err != nil {
 		return nil, err
