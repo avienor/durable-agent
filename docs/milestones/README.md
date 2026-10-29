@@ -12,10 +12,8 @@ Each milestone has a spec in this folder (`m<N>-<name>.md`) and is built on a br
 
 ## Next
 
-**M4: tools.** The model can ask Iona to run a tool and gets its result back. Each tool call is stored, and its intent is committed before the tool runs. The core decision is what happens when the process dies during a call: pi durable reruns a call on reopen only when the tool is declared replay-safe, and otherwise gives the model an `interrupted` result. First tools: `read` and `bash`, then `write` and `edit`, the four pi durable ships.
-
-**M5: the agent loop.** A run has more than one turn: the model calls tools, sees their results, and goes on until it answers.
+**M4: tools and the agent loop** ([m4-tools.md](m4-tools.md)). The model can ask Iona to run a tool, gets its result back, and goes on until it answers, so a run has more than one turn. Each tool call is stored, and its intent is committed before the tool runs. When the process dies during a call, the call runs again on resume only when the tool is declared replay-safe; otherwise the model gets an `interrupted` result, as in pi durable. Tools: `read`, `bash`, `write` and `edit`, the four pi durable ships. The loop was planned as M5 and moved here, because a run stopped between a turn and its tools needs the same handling whether one more turn follows or many.
 
 ## Later
 
-After M5, Iona becomes a product. Two candidates, neither chosen: an everyday assistant for the browser, the web and notes, and an assistant that controls an Omarchy Linux desktop. Until then the core stays product-neutral. pi durable features beyond tools and the loop, such as compaction, subagents, child tasks, hooks and MCP, come in only when the chosen product needs them.
+After M4, Iona becomes a product. Two candidates, neither chosen: an everyday assistant for the browser, the web and notes, and an assistant that controls an Omarchy Linux desktop. Until then the core stays product-neutral. pi durable features beyond tools and the loop, such as compaction, subagents, child tasks, hooks and MCP, come in only when the chosen product needs them.

@@ -32,6 +32,18 @@ _Avoid_: item, entry (for this meaning)
 How an assistant message ended: the model finished it, an error cut it off, or the user aborted it. A message that did not finish still holds whatever arrived before it stopped.
 _Avoid_: status, finish reason
 
+**Tool call**:
+A request in an assistant message to run one tool with given arguments. Its intent is committed before the tool runs.
+_Avoid_: function call, action
+
+**Tool result**:
+The message that answers one tool call: the tool's output and whether it is an error. Every tool call gets exactly one, even when the call crashed, was aborted or never ran.
+_Avoid_: tool output (for the whole message), observation
+
+**Replay-safe**:
+Said of a tool that may run again with the same arguments after a crash cut it off, because a second run leaves the same state as one run. `read` is replay-safe; `bash`, `write` and `edit` are not.
+_Avoid_: idempotent (for the declaration), retryable
+
 **Plan usage**:
 Model use paid for by the user's ChatGPT subscription rather than by an API key.
 _Avoid_: quota, credits
