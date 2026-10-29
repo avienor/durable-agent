@@ -2,8 +2,11 @@ package durable
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/avienor/iona/internal/model"
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
@@ -135,4 +138,203 @@ func ensureSchema(db *sql.DB, path string) error {
 		return fmt.Errorf("set the schema version of %s: %w", path, err)
 	}
 	return tx.Commit()
+}
+
+// run is a stored run, as the harness needs it to send the run's request.
+type run struct {
+	id       int64
+	ordinal  int
+	question string
+	model    string
+}
+
+// accept stores q as a new run of conversation id, with its first attempt
+// started, in one commit. create says the conversation is new.
+func (h *Harness) accept(id ID, create bool, q Question) (run, error) {
+	now := h.now().UnixMilli()
+	tx, err := h.db.Begin()
+	if err != nil {
+		return run{}, err
+	}
+	defer tx.Rollback()
+
+	if create {
+		if _, err := tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?)`, id.s, now); err != nil {
+			return run{}, err
+		}
+	} else {
+		err := tx.QueryRow(`SELECT 1 FROM conversations WHERE id = ?`, id.s).Scan(new(int))
+		if errors.Is(err, sql.ErrNoRows) {
+			return run{}, fmt.Errorf("%w %s", ErrNotFound, id)
+		}
+		if err != nil {
+			return run{}, err
+		}
+	}
+
+	r := run{question: q.Text, model: q.Model}
+	err = tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
+	if err != nil {
+		return run{}, err
+	}
+	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, question, model) VALUES (?, ?, ?, ?) RETURNING id`,
+		id.s, r.ordinal, r.question, r.model).Scan(&r.id)
+	if err != nil {
+		return run{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, 1, ?)`, r.id, now); err != nil {
+		return run{}, err
+	}
+	return r, tx.Commit()
+}
+
+// appendDelta commits one delta of attempt n. A single statement outside a
+// transaction is a commit of its own.
+func (h *Harness) appendDelta(r run, n, seq int, d model.TextDelta) error {
+	_, err := h.db.Exec(`INSERT INTO deltas (run_id, attempt_no, seq, part_no, text) VALUES (?, ?, ?, ?, ?)`,
+		r.id, n, seq, d.Part, d.Text)
+	if err != nil {
+		return fmt.Errorf("store text: %w", err)
+	}
+	return nil
+}
+
+// endAttempt records how attempt n ended, and with it the run, in one
+// commit. Only msg's opaque data is stored: its text is already in deltas,
+// and text that never reached deltas was never shown.
+func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error) error {
+	now := h.now().UnixMilli()
+	var why sql.NullString
+	if failure != nil {
+		why = sql.NullString{String: failure.Error(), Valid: true}
+	}
+
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	for i, p := range msg.Content {
+		if t, ok := p.(model.Text); ok && t.Opaque != "" {
+			_, err := tx.Exec(`INSERT INTO parts (run_id, attempt_no, part_no, opaque) VALUES (?, ?, ?, ?)`, r.id, n, i, t.Opaque)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ? WHERE run_id = ? AND number = ?`,
+		now, msg.StopReason, why, r.id, n)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, now, msg.StopReason, r.id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store the end of the answer: %w", err)
+	}
+	return nil
+}
+
+// history returns the messages to send for r: every earlier run's question
+// and answer, then r's question. A run's answer is its last attempt.
+func (h *Harness) history(id ID, r run) ([]model.Message, error) {
+	type ended struct {
+		id       int64
+		question string
+		model    string
+		reason   model.StopReason
+		attempt  int
+	}
+	// Read every row before the next query: the database has one
+	// connection, and open rows hold it.
+	rows, err := h.db.Query(`
+		SELECT id, question, model, stop_reason, (SELECT MAX(number) FROM attempts WHERE run_id = runs.id)
+		FROM runs WHERE conversation_id = ? AND ordinal < ? ORDER BY ordinal`, id.s, r.ordinal)
+	if err != nil {
+		return nil, err
+	}
+	var earlier []ended
+	for rows.Next() {
+		var e ended
+		if err := rows.Scan(&e.id, &e.question, &e.model, &e.reason, &e.attempt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		earlier = append(earlier, e)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	var msgs []model.Message
+	for _, e := range earlier {
+		answer, err := h.message(e.id, e.attempt, e.model, e.reason)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(msgs, model.UserText(e.question), answer)
+	}
+	return append(msgs, model.UserText(r.question)), nil
+}
+
+// message puts together the assistant message of attempt n of run: its text
+// from deltas and its opaque data from parts.
+func (h *Harness) message(run int64, n int, slug string, reason model.StopReason) (model.Message, error) {
+	// Pointers, because a strings.Builder must not be copied once written,
+	// and append copies the slice's elements when it grows.
+	var texts []*strings.Builder
+	var opaque []string
+	grow := func(part int) {
+		for len(texts) <= part {
+			texts = append(texts, new(strings.Builder))
+			opaque = append(opaque, "")
+		}
+	}
+
+	rows, err := h.db.Query(`SELECT part_no, text FROM deltas WHERE run_id = ? AND attempt_no = ? ORDER BY seq`, run, n)
+	if err != nil {
+		return model.Message{}, err
+	}
+	for rows.Next() {
+		var part int
+		var text string
+		if err := rows.Scan(&part, &text); err != nil {
+			rows.Close()
+			return model.Message{}, err
+		}
+		grow(part)
+		texts[part].WriteString(text)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return model.Message{}, err
+	}
+
+	rows, err = h.db.Query(`SELECT part_no, opaque FROM parts WHERE run_id = ? AND attempt_no = ?`, run, n)
+	if err != nil {
+		return model.Message{}, err
+	}
+	for rows.Next() {
+		var part int
+		var o string
+		if err := rows.Scan(&part, &o); err != nil {
+			rows.Close()
+			return model.Message{}, err
+		}
+		grow(part)
+		opaque[part] = o
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return model.Message{}, err
+	}
+
+	msg := model.Message{Role: model.RoleAssistant, Model: slug, StopReason: reason}
+	for i := range texts {
+		msg.Content = append(msg.Content, model.Text{Text: texts[i].String(), Opaque: opaque[i]})
+	}
+	return msg, nil
 }
