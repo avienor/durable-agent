@@ -18,9 +18,9 @@ A run still has exactly one turn, because there are no tools yet.
 8. Ctrl-C ends the run as `aborted`, as in M2. The cut-off answer stays in the conversation as an aborted message, and nothing retries it. Ctrl-C during a backoff also ends the run as `aborted`, and no new attempt starts. `iona resume` reports `nothing to resume` for either case.
 9. While one process runs a conversation, `iona ask -c` and `iona resume` on that conversation print `conversation <id> is busy` and exit 1. When the first process dies, the conversation is free at once.
 10. `iona ask -c` on a conversation that has a run to resume prints `conversation <id> has an unfinished run; run iona resume <id>` and exits 1. The durable layer reports the unfinished run, and the CLI adds the advice, because the core does not know the CLI's commands.
-11. Tests cover these cases with a fake server and no network access or sign-in:
-    - A test starts a real `iona` process, kills it with SIGKILL during an answer, and checks that the stored attempt holds every printed character. It then runs `iona resume` and checks that the turn finishes.
-    - A fake server fails twice with retryable errors and then answers. The test checks the answer and the three stored attempts.
+11. Tests cover these cases with a fake model and no network access or sign-in:
+    - A test starts a process that runs the durable layer over a real database, kills it with SIGKILL during an answer, and checks that the stored attempt holds every printed character. Another process then resumes the run and checks that the turn finishes.
+    - A fake model fails twice with retryable errors and then answers. The test checks the answer and the three stored attempts.
     - A second process finds the conversation busy while the first one holds it.
 12. A benchmark measures one delta commit on a real database file. The result goes into the Status section.
 
@@ -48,16 +48,26 @@ A run still has exactly one turn, because there are no tools yet.
 - Storing thinking, images, or a system prompt
 - Usage and cost reporting
 
-## Left for implementation
+## Decided while implementing
 
-- The durable package's API and the table layout. Both go through the `architect` skill before any code is written.
-- Whether each delta is a new row, or each delta updates one attempt row.
-- Which `response.failed` codes are worth retrying. This depends on the codes the live API sends. Until then, `response.failed` ends the run.
-- The format of conversation IDs.
+- **The package and its API.** `internal/durable`. `Open(dir, model)` returns a `Harness` with `Ask`, `Resume` and `Read`. `Ask` with the zero `ID` starts a conversation. `Output.Begin` reports each attempt, after the commit that starts it, and `Output.Text` each delta. Two designs were sketched. Codex's was chosen over one that worked out a run's end from its attempts, because that one could not tell a Ctrl-C during a backoff from a run waiting to retry.
+- **The tables.** `conversations`, `runs`, `attempts`, `deltas` and `parts` ([ADR-0003](../adr/0003-conversations-in-sqlite.md)). Each delta is a new row. Partial unique indexes allow one unfinished run per conversation and one unfinished attempt per run.
+- **Conversation IDs.** 32 lowercase hex digits from `crypto/rand`.
+- **What counts as a broken stream.** `model.ErrBrokenStream` marks a stream that broke, ended early or could not be parsed, where the stream reader sees it. Before it, a broken stream and a signed-out user were both plain errors. A request that fails before any response, such as a refused connection, is not retried.
+- **`response.failed`.** Not retried. The live API sent none during M3.
+- **`synchronous=NORMAL`.** SQLite's default here was `FULL`. With WAL, `NORMAL` loses no commit when a process crashes, only when the machine does. On this machine's btrfs disk a delta commit took about 38 µs with `NORMAL` and 1.4 ms with `FULL`. A live answer arrived at about 47 deltas a second, so neither slows the stream.
+- **Messages for the CLI.** The core reports `conversation <id> has an unfinished run`, and the CLI adds `run iona resume <id>`.
+- **The SIGKILL test kills a process of the test binary, not `iona`.** Driving the real binary against a fake server would need a way to point it at another URL, and with it the user's token. The CLI and the HTTP client were checked live instead.
 
 ## Status
 
-Not started.
+Done on 2026-10-29. Checked against the live API:
+
+- `iona ask` and `iona ask -c` keep a conversation, and `iona show` prints it.
+- A SIGKILL during a 300-line answer: the cut-off attempt held exactly the 36 bytes printed before the kill. `iona show` reported the run as unfinished, `iona ask -c` refused it, and `iona resume` waited 1 s and finished the answer in attempt 2.
+- A SIGINT during an answer ended the run as `aborted`, and `iona resume` printed `nothing to resume`.
+
+Retries after HTTP 5xx and 429, and a conversation busy in another process, are covered only by the durable package's tests. The live API returned no 5xx or 429. `iona ask` while signed out stores a conversation whose only run failed with `not signed in`.
 
 ## Source
 

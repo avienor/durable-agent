@@ -82,11 +82,14 @@ CREATE TABLE parts (
 
 // openDB opens the database at path and creates the schema in an empty one.
 func openDB(path string) (*sql.DB, error) {
-	// WAL lets iona show read while another process writes. SQLite leaves
-	// foreign keys off unless asked. _txlock=immediate takes the write lock
-	// at BEGIN, so a second writer waits there (up to busy_timeout) instead
-	// of failing halfway through its transaction.
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
+	// WAL lets iona show read while another process writes. With WAL,
+	// synchronous NORMAL loses no commit when a process crashes, only when
+	// the machine does, and a commit costs ~38µs on disk against FULL's
+	// ~1.4ms (BenchmarkDeltaCommit). SQLite leaves foreign keys off unless
+	// asked. _txlock=immediate takes the write lock at BEGIN, so a second
+	// writer waits there (up to busy_timeout) instead of failing halfway
+	// through its transaction.
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

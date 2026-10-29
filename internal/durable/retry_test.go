@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -35,6 +36,17 @@ func TestAskRetries(t *testing.T) {
 	}
 	if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(c.slept, want) {
 		t.Errorf("waited %v, want %v", c.slept, want)
+	}
+	conv, err := h.Read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored []string
+	for _, a := range conv.Runs[0].Attempts {
+		stored = append(stored, fmt.Sprintf("%s %q", a.Answer.StopReason, a.Answer.Text()))
+	}
+	if want := []string{`error "Pa"`, `error ""`, `stop "Paris"`}; !slices.Equal(stored, want) {
+		t.Errorf("stored attempts %v, want %v", stored, want)
 	}
 
 	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
