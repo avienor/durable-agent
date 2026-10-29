@@ -431,16 +431,22 @@ func (h *Harness) recover(r run) error {
 	}
 	defer tx.Rollback()
 	for _, c := range last.calls {
+		// A call with a run and no result was cut off: in this run, or in
+		// one an earlier recover marked crashed and let run again before
+		// the next crash. Either way it is decided here, with the tools of
+		// this code.
 		tr, ok := c.lastRun()
-		if c.result != nil || !ok || tr.ended {
+		if c.result != nil || !ok {
 			continue
 		}
-		_, err := tx.Exec(`
-			UPDATE tool_runs SET ended_ms = ?, ending = 'crashed'
-			WHERE run_id = ? AND attempt_no = ? AND part_no = ? AND number = ?`,
-			now, r.id, last.n, c.part, tr.number)
-		if err != nil {
-			return err
+		if !tr.ended {
+			_, err := tx.Exec(`
+				UPDATE tool_runs SET ended_ms = ?, ending = 'crashed'
+				WHERE run_id = ? AND attempt_no = ? AND part_no = ? AND number = ?`,
+				now, r.id, last.n, c.part, tr.number)
+			if err != nil {
+				return err
+			}
 		}
 		crashes := 1
 		for _, earlier := range c.runs[:len(c.runs)-1] {

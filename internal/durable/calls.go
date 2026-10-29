@@ -72,7 +72,7 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 				return err
 			}
 			if err := show(out.Result, res); err != nil {
-				return h.stopTools(r, err)
+				return h.abort(r, out, err)
 			}
 			continue
 		}
@@ -88,8 +88,13 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 	}
 	for _, j := range jobs {
 		if err := show(out.Call, j.call); err != nil {
-			return h.stopTools(r, err)
+			return h.abort(r, out, err)
 		}
+	}
+	// A Ctrl-C that came before this point keeps every call from starting.
+	// One that comes later reaches the calls through the loop below.
+	if err := ctx.Err(); err != nil {
+		return h.abort(r, out, err)
 	}
 
 	// The calls run under their own context, so that a Ctrl-C reaches them
@@ -181,17 +186,22 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 	if err := h.storeOutputs(r, a.n, jobs); err != nil {
 		return errors.Join(stopped, err)
 	}
-	return h.stopTools(r, stopped)
+	return h.abort(r, out, stopped)
 }
 
-// stopTools ends r as stopped for why, after its abort mark: every call
-// without a result gets an aborted one, in one commit with the run's end.
-func (h *Harness) stopTools(r run, why error) error {
+// abort ends r as stopped for why, after its abort mark: every call without
+// a result gets an aborted one, in one commit with the run's end, and out is
+// given those results.
+func (h *Harness) abort(r run, out Output, why error) error {
 	if err := h.requestAbort(r); err != nil {
 		return errors.Join(why, err)
 	}
-	if _, err := h.finishAbort(r); err != nil {
+	results, err := h.finishAbort(r)
+	if err != nil {
 		return errors.Join(why, err)
+	}
+	for _, res := range results {
+		show(out.Result, res) // the run has ended; an error here changes nothing
 	}
 	return fmt.Errorf("answer aborted: %w", why)
 }

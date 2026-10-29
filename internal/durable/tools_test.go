@@ -228,6 +228,7 @@ func TestAbortDuringCall(t *testing.T) {
 	}
 
 	var press sync.Once
+	var shown []model.ToolResultMessage
 	out := Output{
 		Output: func(id, text string) error {
 			if id == "c2" {
@@ -236,6 +237,7 @@ func TestAbortDuringCall(t *testing.T) {
 			}
 			return nil
 		},
+		Result: func(r model.ToolResultMessage) error { shown = append(shown, r); return nil },
 	}
 	id, err := h.Ask(ctx, Question{Text: "Go.", Model: "gpt-a"}, out)
 	if !errors.Is(err, context.Canceled) {
@@ -243,6 +245,9 @@ func TestAbortDuringCall(t *testing.T) {
 	}
 	if !stopped || !marked {
 		t.Errorf("hanging call stopped: %v, abort mark committed before: %v; want both", stopped, marked)
+	}
+	if i := slices.IndexFunc(shown, func(r model.ToolResultMessage) bool { return r.CallID == "c2" }); i < 0 || !strings.Contains(shown[i].Text, "aborted") {
+		t.Errorf("results shown: %+v; want the stopped call's aborted result among them", shown)
 	}
 	if found, err := h.Resume(t.Context(), id, Output{}); found || err != nil {
 		t.Errorf("Resume = %v, %v; want nothing to resume", found, err)
@@ -258,6 +263,63 @@ func TestAbortDuringCall(t *testing.T) {
 	}
 	if !aborted.IsError || !strings.Contains(aborted.Text, "partial") || !strings.Contains(aborted.Text, "aborted") {
 		t.Errorf("stopped call's result = %+v, want aborted with its output", aborted)
+	}
+}
+
+// Ctrl-C after a call's intent is committed but before it starts, here while
+// the call is shown, keeps it from starting: it gets an aborted result.
+func TestAbortBeforeCallStarts(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ran := false
+	write := fakeTool("write", tool.Unsafe, func(context.Context, string, io.Writer) error { ran = true; return nil })
+	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "write", "{}")}}}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{write}})
+
+	out := Output{Call: func(model.ToolCall) error { cancel(); return nil }}
+	id, err := h.Ask(ctx, Question{Text: "Go.", Model: "gpt-a"}, out)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Ask err = %v, want it aborted", err)
+	}
+	if ran {
+		t.Error("the call ran after the Ctrl-C")
+	}
+	conv, _ := h.Read(id)
+	if res := conv.Runs[0].Turns[0].Calls[0].Result; res == nil || !strings.Contains(res.Text, "aborted") {
+		t.Errorf("result = %+v, want aborted", res)
+	}
+}
+
+// A resume that let a cut-off call run again, and then crashed before the
+// call started, leaves the call for the next resume to decide on again. By
+// then the tool may no longer be replay-safe.
+func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
+	dir := t.TempDir()
+	safe := fakeTool("t", tool.Safe, func(context.Context, string, io.Writer) error { return nil })
+	h, err := Open(dir, &fakeModel{}, Config{Tools: []tool.Tool{safe}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, r := cutOff(t, h, "t", tool.Safe, 1)
+	if err := h.recover(r); err != nil { // lets the call run again; then the crash
+		t.Fatal(err)
+	}
+	h.Close()
+
+	ran := false
+	unsafe := fakeTool("t", tool.Unsafe, func(context.Context, string, io.Writer) error { ran = true; return nil })
+	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "ok")}}}}
+	h, err = Open(dir, m, Config{Tools: []tool.Tool{unsafe}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if found, err := h.Resume(t.Context(), id, Output{}); !found || err != nil {
+		t.Fatalf("Resume = %v, %v", found, err)
+	}
+	res := m.requests[0].Messages[2].(model.ToolResultMessage)
+	if ran || !strings.Contains(res.Text, "interrupted") {
+		t.Errorf("ran = %v, result = %+v; want no run and interrupted", ran, res)
 	}
 }
 

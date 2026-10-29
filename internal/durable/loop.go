@@ -178,16 +178,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, out Output) error {
 			failure := fmt.Errorf("stopped after %d turns, the run's limit", st.turns)
 			return errors.Join(failure, h.endRun(r, model.StopError, failure.Error()))
 		case finishAbort:
-			results, err := h.finishAbort(r)
-			if err != nil {
-				return err
-			}
-			if out.Result != nil {
-				for _, res := range results {
-					out.Result(res) // the run has ended; an error here changes nothing
-				}
-			}
-			return fmt.Errorf("answer aborted: %w", context.Canceled)
+			return h.abort(r, out, context.Canceled)
 		default:
 			return fmt.Errorf("unknown step %T", st)
 		}
