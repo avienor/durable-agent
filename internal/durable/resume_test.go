@@ -48,10 +48,10 @@ func TestResumeAfterCrash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if len(conv.Runs) != 1 || len(conv.Runs[0].Attempts) != 2 {
+	if len(conv.Runs) != 1 || len(conv.Runs[0].Turns[0].Attempts) != 2 {
 		t.Fatalf("Read = %+v, want one run with two attempts", conv)
 	}
-	cut, last := conv.Runs[0].Attempts[0], conv.Runs[0].Attempts[1]
+	cut, last := conv.Runs[0].Turns[0].Attempts[0], conv.Runs[0].Turns[0].Attempts[1]
 	if cut.Answer.Text() != "Pa" || cut.Answer.StopReason != model.StopError || !strings.HasPrefix(cut.Failure, "interrupted") {
 		t.Errorf("first attempt = %+v, want %q failed as interrupted", cut, "Pa")
 	}
@@ -192,14 +192,14 @@ func TestAskAfterCrashNeedsResume(t *testing.T) {
 // would, finds it busy. Read still works.
 func TestConversationBusy(t *testing.T) {
 	dir := t.TempDir()
-	other, err := Open(dir, &fakeModel{})
+	other, err := Open(dir, &fakeModel{}, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer other.Close()
 
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris")}}}}
-	h, err := Open(dir, m)
+	h, err := Open(dir, m, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

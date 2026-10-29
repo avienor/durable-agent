@@ -12,7 +12,7 @@ import (
 func BenchmarkDeltaCommit(b *testing.B) {
 	for _, sync := range []string{"NORMAL", "FULL"} {
 		b.Run(sync, func(b *testing.B) {
-			h, err := Open(b.TempDir(), nil)
+			h, err := Open(b.TempDir(), nil, Config{})
 			if err != nil {
 				b.Fatal(err)
 			}

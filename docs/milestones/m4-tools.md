@@ -75,11 +75,23 @@ The roadmap planned the loop as M5. It moved here because a run stopped between 
   - **Taken from Codex's: the turn limit is stored with the run**, so a resumed run keeps the limit it started with.
   - **Taken from Codex's: a tool result is its own type**, `model.ToolResultMessage`, not a `Message` with a third role, because a result has no stop reason or model. `Request.Messages` holds either kind through the `model.HistoryMessage` interface.
   - **Taken from Codex's: stored output is bounded.** Each run of a call keeps one row of at most 50 KiB, rewritten as output arrives, so a command that prints gigabytes does not fill the database.
-  - **Packages.** `internal/tool` holds the `Tool` type, the result format the model reads, and the four built-in tools. `durable.Open` takes the tools and the turn limit in a `Config`.
+  - **Packages.** `internal/tool` holds the `Tool` type, the result format the model reads, and the four built-in tools. `durable.Open` takes the tools, the working directory for new conversations, and the turn limit in a `Config`.
+- **The tables.** Schema version 2 adds `workdirs`, `run_control` (the turn limit, the abort mark, and the failure of a run that no attempt explains, such as the turn limit), `tool_calls` (every call of every attempt, with its result once it has one) and `tool_runs` (one row per time a call started: its intent, its declarations then, and its bounded output). A call's crashes are the `tool_runs` rows that ended as `crashed`, so no counter is kept.
+- **Notes for the model.** A result's text is the output, followed by a `<harness>` block with `[warn]` and `[error]` lines, as in pi: what was truncated, the exit code, or why the call was interrupted or aborted. The API has no error flag, so this block is how the model learns a call failed.
+- **The tools' arguments.** `read`: `path`, `offset`, `limit`. `bash`: `command`, `timeout` in seconds, 120 when null. `write`: `path`, `content`. `edit`: `path`, `old_text`, `new_text`, where `old_text` must occur exactly once. Optional arguments are nullable and required, because strict schemas need every property listed.
+- **A call that finished during a Ctrl-C keeps its result.** Only a call stopped mid-run gets `aborted`. Telling the model that a finished `write` was aborted would be false.
+- **`Output.Begin`'s attempt counts per turn**, so the CLI prints "retrying" only for a real retry. The CLI prints the conversation's ID once, the model's text on stdout, and tool calls, their output and their results on stderr.
 
 ## Status
 
-Not started.
+Done on 2026-10-29. Checked against the live API with `gpt-6.1-sol`, in a scratch `IONA_HOME`:
+
+- One question made the model read a file, run `wc -l`, edit the file and answer, in four turns. The file changed, and `iona show` printed each call with its result.
+- A SIGKILL during `bash "echo started; sleep 30; echo finished"`, after `started` was shown: `iona resume`, started from another directory, did not run the command again. The model got `started` and the `interrupted` note, and answered that the command was cut off.
+- A SIGINT during the same kind of call killed `sleep`, ended the run as `aborted`, and `iona resume` printed `nothing to resume`.
+- A copy of a real M3 database upgraded to version 2, and its conversations still show.
+
+Covered only by the durable package's tests: the two-yeses rule in each direction, a call cut off 5 times, a crash after the abort mark, parallel calls finishing out of order, and the turn limit. A test checks that the abort mark is committed before a call is stopped; it fails when the two are swapped.
 
 ## Source
 

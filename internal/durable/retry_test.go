@@ -42,7 +42,7 @@ func TestAskRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stored []string
-	for _, a := range conv.Runs[0].Attempts {
+	for _, a := range conv.Runs[0].Turns[0].Attempts {
 		stored = append(stored, fmt.Sprintf("%s %q", a.Answer.StopReason, a.Answer.Text()))
 	}
 	if want := []string{`error "Pa"`, `error ""`, `stop "Paris"`}; !slices.Equal(stored, want) {

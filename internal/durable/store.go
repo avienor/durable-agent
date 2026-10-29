@@ -1,0 +1,731 @@
+package durable
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/internal/tool"
+)
+
+// This file reads and writes runs. Each function that changes state is one
+// commit, so a crash leaves a state that load and next understand.
+
+// run is a stored run, as the harness needs it to send the run's request.
+type run struct {
+	id       int64
+	ordinal  int
+	question string
+	model    string
+}
+
+// querier is the database or a transaction.
+type querier interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// each runs query and calls scan for each row. It reads every row before it
+// returns, because the database has one connection and open rows hold it:
+// scan must not query.
+func each(q querier, scan func(*sql.Rows) error, query string, args ...any) error {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// exists returns an error matching ErrNotFound if no conversation has id.
+func exists(q querier, id ID) error {
+	err := q.QueryRow(`SELECT 1 FROM conversations WHERE id = ?`, id.s).Scan(new(int))
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w %s", ErrNotFound, id)
+	}
+	return err
+}
+
+// accept stores q as a new run of conversation id, with its first attempt
+// started, in one commit. create says the conversation is new. An existing
+// conversation must have no unfinished run.
+func (h *Harness) accept(id ID, create bool, q Question) (run, error) {
+	now := h.now().UnixMilli()
+	tx, err := h.db.Begin()
+	if err != nil {
+		return run{}, err
+	}
+	defer tx.Rollback()
+
+	if create {
+		if _, err := tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?)`, id.s, now); err != nil {
+			return run{}, err
+		}
+	} else {
+		if err := exists(tx, id); err != nil {
+			return run{}, err
+		}
+		var open int
+		err := tx.QueryRow(`SELECT count(*) FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).Scan(&open)
+		if err != nil {
+			return run{}, err
+		}
+		if open != 0 {
+			return run{}, fmt.Errorf("conversation %s has an %w", id, ErrUnfinishedRun)
+		}
+	}
+	if err := h.adoptDir(tx, id); err != nil {
+		return run{}, err
+	}
+
+	r := run{question: q.Text, model: q.Model}
+	err = tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
+	if err != nil {
+		return run{}, err
+	}
+	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, question, model) VALUES (?, ?, ?, ?) RETURNING id`,
+		id.s, r.ordinal, r.question, r.model).Scan(&r.id)
+	if err != nil {
+		return run{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) VALUES (?, ?)`, r.id, h.cfg.MaxTurns); err != nil {
+		return run{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, 1, ?)`, r.id, now); err != nil {
+		return run{}, err
+	}
+	return r, tx.Commit()
+}
+
+// adoptDir gives conversation id the harness's directory if it has none.
+func (h *Harness) adoptDir(q querier, id ID) error {
+	if h.cfg.Dir == "" {
+		return nil
+	}
+	_, err := q.Exec(`INSERT INTO workdirs (conversation_id, dir) VALUES (?, ?) ON CONFLICT DO NOTHING`, id.s, h.cfg.Dir)
+	return err
+}
+
+// workdir returns the directory conversation id's tools run in, or "" for
+// the process's own.
+func (h *Harness) workdir(id ID) (string, error) {
+	var dir string
+	err := h.db.QueryRow(`SELECT dir FROM workdirs WHERE conversation_id = ?`, id.s).Scan(&dir)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return dir, err
+}
+
+// openRun returns the conversation's unfinished run, or false if every run
+// has ended.
+func (h *Harness) openRun(id ID) (r run, found bool, err error) {
+	err = h.db.QueryRow(`SELECT id, ordinal, question, model FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).
+		Scan(&r.id, &r.ordinal, &r.question, &r.model)
+	if errors.Is(err, sql.ErrNoRows) {
+		return run{}, false, nil
+	}
+	return r, err == nil, err
+}
+
+// appendDelta commits one delta of attempt n. A single statement outside a
+// transaction is a commit of its own.
+func (h *Harness) appendDelta(r run, n, seq int, d model.TextDelta) error {
+	_, err := h.db.Exec(`INSERT INTO deltas (run_id, attempt_no, seq, part_no, text) VALUES (?, ?, ?, ?, ?)`,
+		r.id, n, seq, d.Part, d.Text)
+	if err != nil {
+		return fmt.Errorf("store text: %w", err)
+	}
+	return nil
+}
+
+// startAttempt commits the start of attempt n of r.
+func (h *Harness) startAttempt(r run, n int) error {
+	_, err := h.db.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli())
+	return err
+}
+
+// endAttempt records how attempt n ended in one commit, with its tool calls,
+// and reports whether the run ended with it. With a nonzero retryAt another
+// attempt follows; a message that stopped with tool calls goes on to run
+// them. Otherwise the run ends, and calls of a message that did not stop get
+// results saying they never ran, so every call in history has one. Only
+// msg's opaque data and calls are stored: its text is already in deltas,
+// and text that never reached deltas was never shown.
+func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time) (ended bool, err error) {
+	now := h.now().UnixMilli()
+	var why sql.NullString
+	if failure != nil {
+		why = sql.NullString{String: failure.Error(), Valid: true}
+	}
+	var at sql.NullInt64
+	if !retryAt.IsZero() {
+		at = sql.NullInt64{Int64: retryAt.UnixMilli(), Valid: true}
+	}
+	ended = !at.Valid && (msg.StopReason != model.Stop || len(msg.ToolCalls()) == 0)
+
+	tx, err := h.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	for i, p := range msg.Content {
+		switch p := p.(type) {
+		case model.Text:
+			if p.Opaque == "" {
+				continue
+			}
+			_, err := tx.Exec(`INSERT INTO parts (run_id, attempt_no, part_no, opaque) VALUES (?, ?, ?, ?)`, r.id, n, i, p.Opaque)
+			if err != nil {
+				return false, err
+			}
+		case model.ToolCall:
+			var result sql.NullString
+			var isError sql.NullInt64
+			if ended {
+				res := tool.Result(p, tool.Output{}, errCallNotRun)
+				result, isError = sql.NullString{String: res.Text, Valid: true}, sql.NullInt64{Int64: 1, Valid: true}
+			}
+			_, err := tx.Exec(`
+				INSERT INTO tool_calls (run_id, attempt_no, part_no, call_id, name, arguments, opaque, result, is_error)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				r.id, n, i, p.ID, p.Name, p.Arguments, p.Opaque, result, isError)
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ?, retry_at_ms = ? WHERE run_id = ? AND number = ?`,
+		now, msg.StopReason, why, at, r.id, n)
+	if err != nil {
+		return false, err
+	}
+	if ended {
+		if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, now, msg.StopReason, r.id); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store the end of the answer: %w", err)
+	}
+	return ended, nil
+}
+
+// endRun ends r between attempts or after its tool calls, with failure as
+// the reason when no attempt gives one.
+func (h *Harness) endRun(r run, reason model.StopReason, failure string) error {
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, h.now().UnixMilli(), reason, r.id); err != nil {
+		return err
+	}
+	if failure != "" {
+		if _, err := tx.Exec(`UPDATE run_control SET failure = ? WHERE run_id = ?`, failure, r.id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// requestAbort commits the mark that the user stopped r. Committing it again
+// keeps the first time.
+func (h *Harness) requestAbort(r run) error {
+	_, err := h.db.Exec(`UPDATE run_control SET abort_requested_ms = ? WHERE run_id = ? AND abort_requested_ms IS NULL`,
+		h.now().UnixMilli(), r.id)
+	return err
+}
+
+// startToolRuns commits the intent of every job in one commit: a new run of
+// each call, with its tool's declarations now.
+func (h *Harness) startToolRuns(r run, attempt int, jobs []*job) error {
+	now := h.now().UnixMilli()
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, j := range jobs {
+		_, err := tx.Exec(`
+			INSERT INTO tool_runs (run_id, attempt_no, part_no, number, replay, keep, started_ms)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			r.id, attempt, j.part, j.number, j.tool.Replay.String(), keepName(j.tool.Keep), now)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store the tool calls' intent: %w", err)
+	}
+	return nil
+}
+
+// storeOutputs commits the output of every job that has new output, in one
+// commit.
+func (h *Harness) storeOutputs(r run, attempt int, jobs []*job) error {
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var stored []*job
+	for _, j := range jobs {
+		if !j.dirty {
+			continue
+		}
+		o := j.buf.Output()
+		_, err := tx.Exec(`
+			UPDATE tool_runs SET output = ?, dropped_lines = ?, dropped_bytes = ?
+			WHERE run_id = ? AND attempt_no = ? AND part_no = ? AND number = ?`,
+			o.Text, o.DroppedLines, o.DroppedBytes, r.id, attempt, j.part, j.number)
+		if err != nil {
+			return err
+		}
+		stored = append(stored, j)
+	}
+	if len(stored) == 0 {
+		return nil
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store tool output: %w", err)
+	}
+	for _, j := range stored {
+		j.dirty = false
+	}
+	return nil
+}
+
+// endToolRun commits a job's last output and its result in one commit.
+func (h *Harness) endToolRun(r run, attempt int, j *job, res model.ToolResultMessage) error {
+	o := j.buf.Output()
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`
+		UPDATE tool_runs SET output = ?, dropped_lines = ?, dropped_bytes = ?, ended_ms = ?, ending = 'returned'
+		WHERE run_id = ? AND attempt_no = ? AND part_no = ? AND number = ?`,
+		o.Text, o.DroppedLines, o.DroppedBytes, h.now().UnixMilli(), r.id, attempt, j.part, j.number)
+	if err != nil {
+		return err
+	}
+	if err := setResult(tx, r, attempt, j.part, res); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store a tool result: %w", err)
+	}
+	return nil
+}
+
+// storeResult commits the result of a call that never ran.
+func (h *Harness) storeResult(r run, attempt, part int, res model.ToolResultMessage) error {
+	return setResult(h.db, r, attempt, part, res)
+}
+
+func setResult(q querier, r run, attempt, part int, res model.ToolResultMessage) error {
+	_, err := q.Exec(`UPDATE tool_calls SET result = ?, is_error = ? WHERE run_id = ? AND attempt_no = ? AND part_no = ?`,
+		res.Text, res.IsError, r.id, attempt, part)
+	return err
+}
+
+// finishAbort ends r, which the user stopped, in one commit: each call of
+// its last attempt without a result gets an aborted result holding the
+// output stored for it, and the run ends as aborted. It returns those
+// results.
+func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
+	s, err := h.load(r)
+	if err != nil {
+		return nil, err
+	}
+	now := h.now().UnixMilli()
+	tx, err := h.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var results []model.ToolResultMessage
+	last := s.attempts[len(s.attempts)-1]
+	for _, c := range last.calls {
+		if c.result != nil {
+			continue
+		}
+		var out tool.Output
+		if tr, ok := c.lastRun(); ok {
+			out = tr.out
+			if !tr.ended {
+				_, err := tx.Exec(`
+					UPDATE tool_runs SET ended_ms = ?, ending = 'aborted'
+					WHERE run_id = ? AND attempt_no = ? AND part_no = ? AND number = ?`,
+					now, r.id, last.n, c.part, tr.number)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		res := tool.Result(c.call, out, errCallAborted)
+		if err := setResult(tx, r, last.n, c.part, res); err != nil {
+			return nil, err
+		}
+		results = append(results, res)
+	}
+	if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = 'aborted' WHERE id = ?`, now, r.id); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("store the end of an aborted run: %w", err)
+	}
+	return results, nil
+}
+
+// recover settles what a crash left open in r, in one commit, so that next
+// can go on from it. The caller holds the conversation's lock, so no process
+// is running r.
+//
+// A cut-off attempt fails as interrupted and counts toward the attempt
+// limit, as in M3. A cut-off tool run ends as crashed. Its call runs again
+// only when the tool was replay-safe when the run started and still is now;
+// otherwise it gets an interrupted result with the output stored before the
+// crash. A call cut off maxAttempts times gets an error result instead.
+func (h *Harness) recover(r run) error {
+	s, err := h.load(r)
+	if err != nil {
+		return err
+	}
+	if s.aborting {
+		return nil // finishAbort settles it, cut-off calls included
+	}
+	i := len(s.attempts) - 1
+	last := s.attempts[i]
+	if !last.ended {
+		_, nth := s.position(i)
+		msg := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
+		at, retry := h.retryAt(nth, msg, errInterrupted)
+		if _, err := h.endAttempt(r, last.n, msg, errInterrupted, at); err != nil {
+			return err
+		}
+		if !retry {
+			return fmt.Errorf("gave up after %d attempts: %w", nth, errInterrupted)
+		}
+		return nil
+	}
+
+	now := h.now().UnixMilli()
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, c := range last.calls {
+		tr, ok := c.lastRun()
+		if c.result != nil || !ok || tr.ended {
+			continue
+		}
+		_, err := tx.Exec(`
+			UPDATE tool_runs SET ended_ms = ?, ending = 'crashed'
+			WHERE run_id = ? AND attempt_no = ? AND part_no = ? AND number = ?`,
+			now, r.id, last.n, c.part, tr.number)
+		if err != nil {
+			return err
+		}
+		crashes := 1
+		for _, earlier := range c.runs[:len(c.runs)-1] {
+			if earlier.ending == "crashed" {
+				crashes++
+			}
+		}
+		current, have := h.tools[c.call.Name]
+		var failure error
+		switch {
+		case crashes >= maxAttempts:
+			failure = fmt.Errorf("not run again: Iona stopped during this call %d times", crashes)
+		case tr.replay == tool.Safe && have && current.Replay == tool.Safe:
+			continue // it runs again
+		default:
+			failure = errCallInterrupted
+		}
+		if err := setResult(tx, r, last.n, c.part, tool.Result(c.call, tr.out, failure)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// load reads r as stored.
+func (h *Harness) load(r run) (runState, error) {
+	s := runState{run: r}
+	err := h.db.QueryRow(`SELECT max_turns, abort_requested_ms IS NOT NULL FROM run_control WHERE run_id = ?`, r.id).
+		Scan(&s.maxTurns, &s.aborting)
+	if err != nil {
+		return runState{}, fmt.Errorf("read run %d: %w", r.ordinal, err)
+	}
+
+	byNumber := map[int]int{} // attempt number -> index in s.attempts
+	err = each(h.db, func(rows *sql.Rows) error {
+		var a attemptState
+		var reason, failure sql.NullString
+		var retryAt sql.NullInt64
+		if err := rows.Scan(&a.n, &a.ended, &reason, &failure, &retryAt); err != nil {
+			return err
+		}
+		a.reason, a.failure = model.StopReason(reason.String), failure.String
+		if retryAt.Valid {
+			a.retryAt = time.UnixMilli(retryAt.Int64)
+		}
+		byNumber[a.n] = len(s.attempts)
+		s.attempts = append(s.attempts, a)
+		return nil
+	}, `SELECT number, ended_ms IS NOT NULL, stop_reason, failure, retry_at_ms FROM attempts WHERE run_id = ? ORDER BY number`, r.id)
+	if err != nil {
+		return runState{}, err
+	}
+
+	err = each(h.db, func(rows *sql.Rows) error {
+		var n int
+		var c callState
+		var result sql.NullString
+		var isError sql.NullBool
+		if err := rows.Scan(&n, &c.part, &c.call.ID, &c.call.Name, &c.call.Arguments, &c.call.Opaque, &result, &isError); err != nil {
+			return err
+		}
+		if result.Valid {
+			c.result = &model.ToolResultMessage{CallID: c.call.ID, Name: c.call.Name, Text: result.String, IsError: isError.Bool}
+		}
+		a := &s.attempts[byNumber[n]]
+		a.calls = append(a.calls, c)
+		return nil
+	}, `SELECT attempt_no, part_no, call_id, name, arguments, opaque, result, is_error
+		FROM tool_calls WHERE run_id = ? ORDER BY attempt_no, part_no`, r.id)
+	if err != nil {
+		return runState{}, err
+	}
+
+	err = each(h.db, func(rows *sql.Rows) error {
+		var n, part int
+		var tr toolRun
+		var replay, keep string
+		var ending sql.NullString
+		if err := rows.Scan(&n, &part, &tr.number, &replay, &keep, &tr.ended, &ending, &tr.out.Text, &tr.out.DroppedLines, &tr.out.DroppedBytes); err != nil {
+			return err
+		}
+		tr.ending = ending.String
+		if replay == "safe" {
+			tr.replay = tool.Safe
+		}
+		if keep == "tail" {
+			tr.out.Keep = tool.Tail
+		}
+		a := &s.attempts[byNumber[n]]
+		for i := range a.calls {
+			if a.calls[i].part == part {
+				a.calls[i].runs = append(a.calls[i].runs, tr)
+			}
+		}
+		return nil
+	}, `SELECT attempt_no, part_no, number, replay, keep, ended_ms IS NOT NULL, ending, output, dropped_lines, dropped_bytes
+		FROM tool_runs WHERE run_id = ? ORDER BY attempt_no, part_no, number`, r.id)
+	if err != nil {
+		return runState{}, err
+	}
+	return s, nil
+}
+
+func keepName(k tool.Keep) string {
+	if k == tool.Tail {
+		return "tail"
+	}
+	return "head"
+}
+
+// storedRun is a run as history and Read list them.
+type storedRun struct {
+	run
+	reason  model.StopReason // empty while unfinished
+	failure string
+}
+
+// runs returns conversation id's runs up to ordinal last, in order.
+func (h *Harness) runs(id ID, last int) ([]storedRun, error) {
+	var list []storedRun
+	err := each(h.db, func(rows *sql.Rows) error {
+		var s storedRun
+		var reason, failure sql.NullString
+		if err := rows.Scan(&s.id, &s.ordinal, &s.question, &s.model, &reason, &failure); err != nil {
+			return err
+		}
+		s.reason, s.failure = model.StopReason(reason.String), failure.String
+		list = append(list, s)
+		return nil
+	}, `SELECT r.id, r.ordinal, r.question, r.model, r.stop_reason, c.failure
+		FROM runs r JOIN run_control c ON c.run_id = r.id
+		WHERE r.conversation_id = ? AND r.ordinal <= ? ORDER BY r.ordinal`, id.s, last)
+	return list, err
+}
+
+// history returns the messages to send for r: every earlier run, then r so
+// far. A run sends its question, then for each turn the turn's last attempt
+// and the results of its calls. Failed attempts of a turn are never sent.
+func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
+	list, err := h.runs(id, r.ordinal)
+	if err != nil {
+		return nil, err
+	}
+	var msgs []model.HistoryMessage
+	for _, sr := range list {
+		msgs = append(msgs, model.UserText(sr.question))
+		s, err := h.load(sr.run)
+		if err != nil {
+			return nil, err
+		}
+		for i, a := range s.attempts {
+			final := sr.reason != "" && i == len(s.attempts)-1
+			if !a.closesTurn() && !final {
+				continue
+			}
+			reason := sr.reason // the last attempt ended the way the run did
+			if a.closesTurn() {
+				reason = model.Stop
+			}
+			msg, err := h.message(sr.id, a.n, sr.model, reason)
+			if err != nil {
+				return nil, err
+			}
+			msgs = append(msgs, msg)
+			for _, c := range a.calls {
+				if c.result != nil {
+					msgs = append(msgs, *c.result)
+				}
+			}
+		}
+	}
+	return msgs, nil
+}
+
+// message puts together the assistant message of attempt n of run: its text
+// from deltas, its opaque data from parts, and its tool calls.
+func (h *Harness) message(run int64, n int, slug string, reason model.StopReason) (model.Message, error) {
+	texts := map[int]*strings.Builder{}
+	opaque := map[int]string{}
+	calls := map[int]model.ToolCall{}
+	size := 0
+	grow := func(part int) { size = max(size, part+1) }
+
+	err := each(h.db, func(rows *sql.Rows) error {
+		var part int
+		var text string
+		if err := rows.Scan(&part, &text); err != nil {
+			return err
+		}
+		if texts[part] == nil {
+			texts[part] = new(strings.Builder)
+		}
+		texts[part].WriteString(text)
+		grow(part)
+		return nil
+	}, `SELECT part_no, text FROM deltas WHERE run_id = ? AND attempt_no = ? ORDER BY seq`, run, n)
+	if err != nil {
+		return model.Message{}, err
+	}
+	err = each(h.db, func(rows *sql.Rows) error {
+		var part int
+		var o string
+		if err := rows.Scan(&part, &o); err != nil {
+			return err
+		}
+		opaque[part] = o
+		grow(part)
+		return nil
+	}, `SELECT part_no, opaque FROM parts WHERE run_id = ? AND attempt_no = ?`, run, n)
+	if err != nil {
+		return model.Message{}, err
+	}
+	err = each(h.db, func(rows *sql.Rows) error {
+		var part int
+		var c model.ToolCall
+		if err := rows.Scan(&part, &c.ID, &c.Name, &c.Arguments, &c.Opaque); err != nil {
+			return err
+		}
+		calls[part] = c
+		grow(part)
+		return nil
+	}, `SELECT part_no, call_id, name, arguments, opaque FROM tool_calls WHERE run_id = ? AND attempt_no = ?`, run, n)
+	if err != nil {
+		return model.Message{}, err
+	}
+
+	msg := model.Message{Role: model.RoleAssistant, Model: slug, StopReason: reason}
+	for part := range size {
+		if c, ok := calls[part]; ok {
+			msg.Content = append(msg.Content, c)
+			continue
+		}
+		t := model.Text{Opaque: opaque[part]}
+		if b := texts[part]; b != nil {
+			t.Text = b.String()
+		}
+		msg.Content = append(msg.Content, t)
+	}
+	return msg, nil
+}
+
+// Read returns the conversation's runs with every turn, attempt and tool
+// call. It takes no lock, so it can read a conversation another process is
+// running. It reads with several queries, so a run in progress may show
+// what arrived between them.
+func (h *Harness) Read(id ID) (Conversation, error) {
+	if err := exists(h.db, id); err != nil {
+		return Conversation{}, err
+	}
+	dir, err := h.workdir(id)
+	if err != nil {
+		return Conversation{}, err
+	}
+	list, err := h.runs(id, int(^uint(0)>>1))
+	if err != nil {
+		return Conversation{}, err
+	}
+	c := Conversation{ID: id, Dir: dir}
+	for _, sr := range list {
+		s, err := h.load(sr.run)
+		if err != nil {
+			return Conversation{}, err
+		}
+		out := Run{Question: model.UserText(sr.question), Model: sr.model, StopReason: sr.reason, Failure: sr.failure}
+		var turn Turn
+		for i, a := range s.attempts {
+			msg, err := h.message(sr.id, a.n, sr.model, a.reason)
+			if err != nil {
+				return Conversation{}, err
+			}
+			turn.Attempts = append(turn.Attempts, Attempt{Answer: msg, Failure: a.failure})
+			if !a.closesTurn() && i < len(s.attempts)-1 {
+				continue
+			}
+			for _, cs := range a.calls {
+				call := Call{Call: cs.call, Result: cs.result}
+				if tr, ok := cs.lastRun(); ok {
+					call.Output = tr.out
+				}
+				turn.Calls = append(turn.Calls, call)
+			}
+			out.Turns = append(out.Turns, turn)
+			turn = Turn{}
+		}
+		c.Runs = append(c.Runs, out)
+	}
+	return c, nil
+}

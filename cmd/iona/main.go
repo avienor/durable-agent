@@ -19,6 +19,7 @@ import (
 	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/home"
 	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/internal/tool"
 )
 
 const usage = "usage: iona login | iona logout | iona models | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
@@ -201,10 +202,20 @@ func show(arg string) error {
 	}
 	for _, r := range c.Runs {
 		fmt.Printf("user: %s\n", r.Question.Text())
-		for i, a := range r.Attempts {
-			if a.Failure != "" {
-				fmt.Printf("  attempt %d failed: %s\n", i+1, a.Failure)
+		for i, turn := range r.Turns {
+			for n, a := range turn.Attempts {
+				if a.Failure != "" {
+					fmt.Printf("  attempt %d failed: %s\n", n+1, a.Failure)
+				}
 			}
+			if i == len(r.Turns)-1 {
+				break // the answer, below
+			}
+			last := turn.Attempts[len(turn.Attempts)-1].Answer
+			if text := last.Text(); text != "" {
+				fmt.Printf("assistant (%s): %s\n", last.Model, text)
+			}
+			showCalls(turn.Calls)
 		}
 		answer, ok := r.Answer()
 		if !ok {
@@ -212,41 +223,106 @@ func show(arg string) error {
 			continue
 		}
 		fmt.Printf("assistant (%s, %s): %s\n", answer.Model, answer.StopReason, answer.Text())
+		if len(r.Turns) > 0 {
+			showCalls(r.Turns[len(r.Turns)-1].Calls)
+		}
+		if r.Failure != "" {
+			fmt.Printf("  run failed: %s\n", r.Failure)
+		}
 	}
 	return nil
 }
 
-// printer shows a run as it goes: the conversation's ID and each retry on
-// stderr, the answer's text on stdout. Text is printed once it is committed,
-// before the attempt ends, so after a retry stdout also holds the failed
-// attempt's text; the "retrying" line on stderr marks where it stopped.
+// showCalls prints a turn's tool calls, each with what the model read of
+// its result.
+func showCalls(calls []durable.Call) {
+	for _, c := range calls {
+		fmt.Printf("  tool %s %s\n", c.Call.Name, c.Call.Arguments)
+		if c.Result == nil {
+			fmt.Println("    (no result yet)")
+			continue
+		}
+		fmt.Println(indent(c.Result.Text, "    "))
+	}
+}
+
+// indent puts prefix before each line of s.
+func indent(s, prefix string) string {
+	return prefix + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+prefix)
+}
+
+// printer shows a run as it goes: the conversation's ID, each retry and the
+// tool calls on stderr, the model's text on stdout. Everything is printed
+// once it is committed, before the attempt or call ends, so after a retry
+// stdout also holds the failed attempt's text; the "retrying" line on stderr
+// marks where it stopped.
 type printer struct {
-	midLine bool // stdout has text after its last newline
+	named   bool            // the conversation's ID is printed
+	midLine bool            // the last text printed did not end its line
+	shown   map[string]bool // calls whose output was printed
 }
 
 func (p *printer) output() durable.Output {
 	return durable.Output{
 		Begin: func(id durable.ID, attempt int) error {
-			if attempt == 1 {
+			if !p.named {
+				p.named = true
 				_, err := fmt.Fprintln(os.Stderr, "conversation", id)
 				return err
+			}
+			if attempt == 1 {
+				return nil // a new turn
 			}
 			p.endLine()
 			_, err := fmt.Fprintf(os.Stderr, "retrying: attempt %d\n", attempt)
 			return err
 		},
 		Text: func(d model.TextDelta) error {
-			if d.Text == "" {
-				return nil
-			}
-			p.midLine = !strings.HasSuffix(d.Text, "\n")
-			_, err := io.WriteString(os.Stdout, d.Text)
+			return p.write(os.Stdout, d.Text)
+		},
+		Call: func(c model.ToolCall) error {
+			p.endLine()
+			_, err := fmt.Fprintf(os.Stderr, "→ %s %s\n", c.Name, c.Arguments)
 			return err
+		},
+		Output: func(callID, text string) error {
+			if p.shown == nil {
+				p.shown = map[string]bool{}
+			}
+			p.shown[callID] = true
+			return p.write(os.Stderr, text)
+		},
+		Result: func(r model.ToolResultMessage) error {
+			p.endLine()
+			status := "done"
+			if r.IsError {
+				status = "failed"
+			}
+			if _, err := fmt.Fprintf(os.Stderr, "← %s %s\n", r.Name, status); err != nil {
+				return err
+			}
+			if !p.shown[r.CallID] || r.IsError {
+				// What the model read, when its output was not shown or it
+				// carries Iona's notes.
+				_, err := fmt.Fprintln(os.Stderr, indent(r.Text, "  "))
+				return err
+			}
+			return nil
 		},
 	}
 }
 
-// endLine ends the answer's last line, if it has one.
+// write prints text to w, keeping track of whether it ended its line.
+func (p *printer) write(w io.Writer, text string) error {
+	if text == "" {
+		return nil
+	}
+	p.midLine = !strings.HasSuffix(text, "\n")
+	_, err := io.WriteString(w, text)
+	return err
+}
+
+// endLine ends the last line printed, if it has not ended.
 func (p *printer) endLine() {
 	if p.midLine {
 		fmt.Println()
@@ -266,15 +342,21 @@ func explain(id durable.ID, err error) error {
 	}
 }
 
-// harness opens the durable harness in Iona's directory. Its model client
-// signs requests with the stored tokens, but asks for them only when it
-// sends one, so show works signed out.
+// harness opens the durable harness in Iona's directory, with the four
+// built-in tools and no turn limit: the user watches the run and can stop
+// it. A new conversation's tools run in the current directory. Its model
+// client signs requests with the stored tokens, but asks for them only when
+// it sends one, so show works signed out.
 func harness() (*durable.Harness, error) {
 	dir, err := home.Dir()
 	if err != nil {
 		return nil, err
 	}
-	return durable.Open(dir, model.New(auth.NewStore(dir).AccessToken))
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	return durable.Open(dir, model.New(auth.NewStore(dir).AccessToken), durable.Config{Tools: tool.Coding(), Dir: cwd})
 }
 
 // client returns a model client that signs its requests with the stored

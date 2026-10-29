@@ -23,6 +23,7 @@ type fakeReply struct {
 	reason model.StopReason // Stop when empty
 	err    error            // returned with a reason other than Stop
 	crash  bool             // panic after the deltas, as if the process died
+	calls  []model.ToolCall // parts after the text parts
 }
 
 // crash runs f, which must crash as a killed process would: f stops without
@@ -57,6 +58,9 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 			}
 			parts = append(parts, t)
 		}
+		for _, c := range r.calls {
+			parts = append(parts, c)
+		}
 		return parts
 	}
 	for _, d := range r.deltas {
@@ -83,7 +87,7 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 // open returns a harness over a new database in a temporary directory.
 func open(t *testing.T, m Model) *Harness {
 	t.Helper()
-	h, err := Open(t.TempDir(), m)
+	h, err := Open(t.TempDir(), m, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

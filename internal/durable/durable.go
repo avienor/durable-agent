@@ -1,6 +1,11 @@
 // Package durable runs conversations with the model and stores them, so that
 // a crash loses nothing the user has seen. Every change is a commit, and a
 // caller is given text only after the commit that holds it.
+//
+// A run goes on from turn to turn while the model calls tools. Each call's
+// intent is committed before the tool runs, so a call that a crash cut off is
+// found again: it runs again if its tool is replay-safe, and otherwise the
+// model is told it was interrupted.
 package durable
 
 import (
@@ -16,6 +21,7 @@ import (
 	"time"
 
 	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/internal/tool"
 )
 
 var (
@@ -28,6 +34,11 @@ var (
 
 	// errInterrupted is the failure of an attempt that a crash cut off.
 	errInterrupted = errors.New("interrupted: the process stopped before the attempt ended")
+
+	// What the model is told about a call that did not run to its end.
+	errCallInterrupted = errors.New("interrupted: Iona stopped while this call ran, so it may have had part of its effect")
+	errCallAborted     = errors.New("aborted: the user stopped the run")
+	errCallNotRun      = errors.New("not run: the answer that asked for it did not finish")
 )
 
 // Model is the part of model.Client the harness uses. Tests pass a fake.
@@ -35,14 +46,31 @@ type Model interface {
 	Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error)
 }
 
+// Config is what a harness runs with, chosen by its caller.
+type Config struct {
+	Tools []tool.Tool // the tools the model may call
+
+	// Dir is where tools run for a conversation that has no directory yet:
+	// a new one, or one stored before tools existed. A conversation keeps
+	// its directory, so later runs use it wherever they are started.
+	Dir string
+
+	// MaxTurns is stored with each run Ask starts; a run that reaches it
+	// ends with an error. 0 means no limit.
+	MaxTurns int
+}
+
 // Harness keeps conversations in a directory, normally ~/.iona:
 //
-//	iona.db          conversations, runs, attempts and their text
+//	iona.db          conversations, runs, attempts, tool calls and their output
 //	locks/<id>.lock  held while a process runs that conversation
 type Harness struct {
 	db    *sql.DB
 	dir   string
 	model Model
+	cfg   Config
+	tools map[string]tool.Tool // by name
+	specs []model.ToolSpec     // cfg.Tools, as the model is told of them
 
 	// The clock, which tests replace.
 	now   func() time.Time
@@ -52,7 +80,23 @@ type Harness struct {
 // Open opens the database in dir, creating both on first use, and asks m for
 // answers. Open does not call m, so a harness that only reads needs no
 // sign-in.
-func Open(dir string, m Model) (*Harness, error) {
+func Open(dir string, m Model, cfg Config) (*Harness, error) {
+	if cfg.MaxTurns < 0 {
+		return nil, fmt.Errorf("turn limit %d is negative", cfg.MaxTurns)
+	}
+	tools := map[string]tool.Tool{}
+	var specs []model.ToolSpec
+	for _, t := range cfg.Tools {
+		switch _, dup := tools[t.Name]; {
+		case t.Name == "" || t.Run == nil:
+			return nil, fmt.Errorf("tool %q has no name or no Run", t.Name)
+		case dup:
+			return nil, fmt.Errorf("two tools are named %q", t.Name)
+		}
+		tools[t.Name] = t
+		specs = append(specs, t.Spec())
+	}
+
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -60,7 +104,7 @@ func Open(dir string, m Model) (*Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Harness{db: db, dir: dir, model: m, now: time.Now, sleep: sleep}, nil
+	return &Harness{db: db, dir: dir, model: m, cfg: cfg, tools: tools, specs: specs, now: time.Now, sleep: sleep}, nil
 }
 
 // Close closes the database. Call it after every other call has returned.
@@ -95,17 +139,23 @@ type Question struct {
 	Model        string // the slug to ask
 }
 
-// Output receives what a run shows. Both fields may be nil. They are called
+// Output receives what a run shows. Every field may be nil. They are called
 // on the calling goroutine, each after the commit that holds what it is
-// given. An error from either ends the run.
+// given. An error from any of them ends the run.
 type Output struct {
-	Begin func(id ID, attempt int) error // an attempt is about to send its request
+	// Begin reports that an attempt is about to send its request. attempt
+	// counts from 1 in each turn.
+	Begin func(id ID, attempt int) error
 	Text  func(model.TextDelta) error
+
+	Call   func(model.ToolCall) error          // a call is about to run
+	Output func(callID, text string) error     // output a running call wrote
+	Result func(model.ToolResultMessage) error // a call's result, as the model reads it
 }
 
-// Ask stores q as a new run of its conversation and runs it. Once q is
-// stored, Ask returns the conversation's ID even when the run fails. err is
-// nil exactly when the model finished its answer.
+// Ask stores q as a new run of its conversation and runs it to its end.
+// Once q is stored, Ask returns the conversation's ID even when the run
+// fails. err is nil exactly when the model finished its answer.
 func (h *Harness) Ask(ctx context.Context, q Question, out Output) (ID, error) {
 	if q.Text == "" || q.Model == "" {
 		return ID{}, errors.New("a question needs text and a model")
@@ -126,13 +176,14 @@ func (h *Harness) Ask(ctx context.Context, q Question, out Output) (ID, error) {
 	if err != nil {
 		return ID{}, err
 	}
-	return id, h.turn(ctx, id, r, 1, out)
+	return id, h.drive(ctx, id, r, out)
 }
 
 // Resume finishes the conversation's unfinished run: one that a crash cut
-// off, or one whose process died while it waited to retry. A cut-off
-// attempt counts as failed. found is false when there is nothing to resume,
-// such as a run the user aborted.
+// off, or one whose process died while it waited to retry. A cut-off attempt
+// counts as failed, and a cut-off tool call runs again only if its tool is
+// replay-safe. found is false when there is nothing to resume, such as a run
+// the user aborted.
 //
 // Resume can itself crash at any point and be run again: each step is
 // committed, and the next Resume goes on from the last one.
@@ -146,112 +197,64 @@ func (h *Harness) Resume(ctx context.Context, id ID, out Output) (found bool, er
 	}
 	defer unlock()
 
-	r, last, found, err := h.unfinished(id)
+	r, found, err := h.openRun(id)
 	if err != nil || !found {
 		return false, err
 	}
-	if !last.ended {
-		// We hold the lock, so the process that started the attempt is gone.
-		msg := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
-		at, retry := h.retryAt(last.n, msg, errInterrupted)
-		if err := h.endAttempt(r, last.n, msg, errInterrupted, at); err != nil {
-			return true, err
-		}
-		if !retry {
-			return true, fmt.Errorf("gave up after %d attempts: %w", last.n, errInterrupted)
-		}
-		last.retryAt, last.failure = at, errInterrupted.Error()
-	}
-	if err := h.next(ctx, r, last.n, last.retryAt, errors.New(last.failure)); err != nil {
+	if err := h.adoptDir(h.db, id); err != nil {
 		return true, err
 	}
-	return true, h.turn(ctx, id, r, last.n+1, out)
+	// We hold the lock, so whatever the run left open, a crash cut off.
+	if err := h.recover(r); err != nil {
+		return true, err
+	}
+	return true, h.drive(ctx, id, r, out)
 }
 
 // Conversation is a stored conversation, as Read returns it.
 type Conversation struct {
 	ID   ID
+	Dir  string // where its tools run; empty if it has not run any
 	Runs []Run
 }
 
-// Run is one question and the attempts to answer it.
+// Run is one question and the turns that answered it.
 type Run struct {
 	Question   model.Message
 	Model      string           // the slug asked
 	StopReason model.StopReason // empty while the run is unfinished
-	Attempts   []Attempt
+	Failure    string           // why it ended with error, when no attempt says
+	Turns      []Turn
 }
 
-// Attempt is one request for a run's answer.
+// Turn is one response from the model: the attempts to get it, and the tool
+// calls in it.
+type Turn struct {
+	Attempts []Attempt // only the last one went to the model
+	Calls    []Call    // the last attempt's calls, in order
+}
+
+// Attempt is one request for a turn.
 type Attempt struct {
-	Answer  model.Message // the text that arrived; its StopReason is empty while the attempt is open
+	Answer  model.Message // what arrived; its StopReason is empty while the attempt is open
 	Failure string        // why the attempt did not stop; empty if it did or is open
 }
 
-// Answer returns the run's answer: its last attempt, ended the way the run
-// ended. It is false while the run is unfinished.
+// Call is a tool call and what became of it.
+type Call struct {
+	Call   model.ToolCall
+	Output tool.Output              // its last run's output, as stored
+	Result *model.ToolResultMessage // nil while it has none
+}
+
+// Answer returns the run's answer: the last attempt of its last turn, ended
+// the way the run ended. It is false while the run is unfinished.
 func (r Run) Answer() (model.Message, bool) {
-	if r.StopReason == "" || len(r.Attempts) == 0 {
+	if r.StopReason == "" || len(r.Turns) == 0 {
 		return model.Message{}, false
 	}
-	msg := r.Attempts[len(r.Attempts)-1].Answer
+	attempts := r.Turns[len(r.Turns)-1].Attempts
+	msg := attempts[len(attempts)-1].Answer
 	msg.StopReason = r.StopReason
 	return msg, true
-}
-
-// turn runs r's one turn from attempt n, which has started, until the run
-// ends. Each attempt's end is committed before the next one starts, so a
-// crash at any point leaves a state resume can go on from.
-func (h *Harness) turn(ctx context.Context, id ID, r run, n int, out Output) error {
-	history, err := h.history(id, r)
-	if err != nil {
-		return err
-	}
-	for ; ; n++ {
-		msg, err := h.attempt(ctx, id, r, n, history, out)
-		at, retry := h.retryAt(n, msg, err)
-		if serr := h.endAttempt(r, n, msg, err, at); serr != nil {
-			return errors.Join(err, serr)
-		}
-		if !retry {
-			return err
-		}
-		if err := h.next(ctx, r, n, at, err); err != nil {
-			return err
-		}
-	}
-}
-
-// next waits until at, then starts attempt n+1 of r. A cancel during the
-// wait ends the run as aborted instead. failure is why attempt n failed.
-func (h *Harness) next(ctx context.Context, r run, n int, at time.Time, failure error) error {
-	if err := h.wait(ctx, at); err != nil {
-		aborted := fmt.Errorf("answer aborted while waiting to retry: %w (last failure: %w)", err, failure)
-		if serr := h.abortRun(r); serr != nil {
-			return errors.Join(aborted, serr)
-		}
-		return aborted
-	}
-	return h.startAttempt(r, n+1)
-}
-
-// attempt sends the request for attempt n of r. Each delta is committed
-// before out sees it; if the commit fails, the turn stops.
-func (h *Harness) attempt(ctx context.Context, id ID, r run, n int, history []model.HistoryMessage, out Output) (model.Message, error) {
-	if out.Begin != nil {
-		if err := out.Begin(id, n); err != nil {
-			return model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}, err
-		}
-	}
-	seq := 0
-	return h.model.Turn(ctx, model.Request{Model: r.model, Messages: history}, func(d model.TextDelta) error {
-		seq++
-		if err := h.appendDelta(r, n, seq, d); err != nil {
-			return err
-		}
-		if out.Text == nil {
-			return nil
-		}
-		return out.Text(d)
-	})
 }

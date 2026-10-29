@@ -12,7 +12,7 @@ import (
 func TestOpenCreatesThenReopens(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "home", ".iona")
 	for i := range 2 {
-		h, err := Open(dir, nil)
+		h, err := Open(dir, nil, Config{})
 		if err != nil {
 			t.Fatalf("Open #%d: %v", i+1, err)
 		}
@@ -34,7 +34,7 @@ func TestOpenKeepsDatabaseInDir(t *testing.T) {
 		filepath.Join(base, "a%23one"),
 		"relative",
 	} {
-		h, err := Open(dir, nil)
+		h, err := Open(dir, nil, Config{})
 		if err != nil {
 			t.Fatalf("Open(%q): %v", dir, err)
 		}
@@ -68,7 +68,7 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 			}
 			db.Close()
 
-			h, err := Open(dir, nil)
+			h, err := Open(dir, nil, Config{})
 			if err == nil {
 				h.Close()
 				t.Fatal("Open succeeded, want it to refuse the database")
@@ -103,7 +103,7 @@ func TestOpenUpgradesVersion1(t *testing.T) {
 	}
 	db.Close()
 
-	h, err := Open(dir, nil)
+	h, err := Open(dir, nil, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
