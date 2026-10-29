@@ -217,8 +217,9 @@ func show(arg string) error {
 }
 
 // printer shows a run as it goes: the conversation's ID and each retry on
-// stderr, the answer on stdout, so that redirecting stdout keeps only the
-// answer.
+// stderr, the answer's text on stdout. Text is printed once it is committed,
+// before the attempt ends, so after a retry stdout also holds the failed
+// attempt's text; the "retrying" line on stderr marks where it stopped.
 type printer struct {
 	midLine bool // stdout has text after its last newline
 }
