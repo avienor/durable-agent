@@ -8,13 +8,23 @@ Example: the model runs `bash` with `npm test`. The user types "use pnpm, not np
 
 ## Done when
 
-This list is a draft. It grows as each open decision below is settled.
-
-1. `iona chat [-model slug] [-c id]` stays open until the user ends it. Each line is an input to the conversation.
+1. `iona chat [-model slug] [-c id]` stays open until the user leaves with Ctrl-D. Each line is an input to the conversation.
 2. A line typed while no run goes on starts a run. A line typed while a run goes on joins that run after its current tool round, or starts the next run when the run answers first.
-3. An input is committed before `iona chat` shows that it was taken. A crash after that commit does not lose it.
-4. `iona chat` prints what the core reports as plain lines: attempts, the model's text, tool calls with their output and results, inputs that wait, inputs that join a run, and inputs that were not sent. Tests check the same reports with a fake model and no network access or sign-in.
-5. Crash, resume, retry and replay behave as in M3 and M4.
+3. An input is committed before `iona chat` shows that it was taken. A crash after that commit does not lose it: the input joins when the run goes on, or is dropped if the run ends without an answer.
+4. `iona chat` prints what the core reports as plain lines: attempts, the model's text, tool calls with their output and results, inputs that wait, inputs that join a run, inputs that were not sent, and how each run ended.
+5. Ctrl-C during a run ends it as `aborted`, drops the inputs still waiting, and keeps `iona chat` open. Ctrl-C with no run going on does nothing.
+6. Leaving during a run leaves it unfinished. `iona chat -c` then resumes it at once, and so does `iona resume`.
+7. `iona ask` and `iona resume` are commands that exit, built on `Open`, `Send` and the events. `Ask`, `Output` and `ErrUnfinishedRun` are gone.
+8. Schema version 3. An `iona` with version 3 upgrades a version 1 or 2 database in one transaction, and its conversations still show. `iona show` prints each input where it joined, and the inputs that were not sent.
+9. Tests cover these cases with a fake model and no network access or sign-in, checking the events and what is stored:
+    - A steer sent during a tool call joins after the call's result, and the next request has the tool result followed by the steer.
+    - A steer sent while the model writes its answer starts the next run after the answer.
+    - Two steers sent during one tool round both join at its end, in the order they were sent.
+    - Ctrl-C and a run failure drop the waiting inputs.
+    - A process killed between a steer's commit and its joining. The resumed run joins it.
+    - `Send` returns while the run waits for the frontend to take an event.
+10. Crash, resume, retry and replay behave as in M3 and M4, and their tests pass on `Open` and `Send`.
+11. A live run with a real model: a steer typed during a `bash` call changes what the model does next. The result goes into the Status section.
 
 ## Shape
 
@@ -95,13 +105,8 @@ This list is a draft. It grows as each open decision below is settled.
 	Codex designed the second candidate. Both came out as one row per input tied to an attempt, so there was no choice to make. The `state` column, the foreign key into `attempts`, and tying a waiting input to its run come from Codex's.
 - **Ctrl-C stops the run, and leaving leaves it unfinished.** Ctrl-C during a run ends the run as `aborted`, as today ([ADR-0005](../adr/0005-a-crash-is-retried-ctrl-c-is-not.md)), and `iona chat` stays open for the next line. The handle has `Abort` for this. Leaving `iona chat` with Ctrl-D while a run goes on does not stop the run on purpose: the run stays unfinished, as after a crash, and continues the next time the conversation is opened. A `bash` call that leaving cut off gets `interrupted`, as after a crash ([ADR-0006](../adr/0006-a-cut-off-tool-call-runs-again-only-when-replay-safe.md)). pi does the same: stopping is its own call, `abort`, and a close is not a crash, so a request it stopped is sent again. Whether an attempt cut off this way uses up one of the turn's 5 attempts, as a crash does, is decided while implementing. Leaving that also aborts was left out: a run closed by mistake would be lost, and there would be no way to stop a run without leaving.
 - **Opening a conversation resumes its unfinished run at once.** `Open` recovers what a crash or a leave cut off, as `Resume` does today, and the run goes on while the frontend reads its events. A line typed meanwhile is a steer. `ErrUnfinishedRun` and the advice to run `iona resume` go. `iona resume` stays as a command that exits: it opens the conversation, prints events until the run ends, and closes. Waiting for `iona resume` instead was left out: leaving a run unfinished is meant for going on with it later, and the open `iona chat` is where that happens.
+- **The database is the only state the goroutines share.** While `iona chat` is open, one goroutine reads lines and calls `Send`, one takes events and prints them, and one runs the run. `Send` commits its input in its own transaction, then wakes the run's goroutine through a channel with room for one signal, so it never waits for the run. The run's goroutine reads the stored state after every step, as it does since M4, finds the waiting input there, and sends `InputQueued` itself, so one goroutine sends every event and their order holds. SQLite orders the two writers: the database has one connection and each transaction takes the write lock at its start ([`openDB`](../../internal/durable/sqlite.go)). Tool goroutines still never write. One goroutine that owns every write was left out: `Send` would wait for it, so it would have to watch for requests wherever it sends an event, even while the model streams, and one place missed would hang `iona chat`.
 - **Plain lines, no TUI.** The core's reports are what a frontend shows and what tests check. A TUI waits for the product choice and comes as its own package that reads the same reports. pi durable shows its own behavior the same way: its examples are plain scripts with a fake model, and its TUI is a separate package.
-
-## Open decisions
-
-In the order they are settled. Each one moves into "Shape" or "Decided while implementing" once the author decides it.
-
-1. **What the run and the frontend share across goroutines**, and who writes it. One constraint from Codex's review: `Send` must be able to commit while the run waits for the frontend to take an event, or a frontend that types and prints on two goroutines could block itself.
 
 ## Out of scope
 
@@ -113,7 +118,7 @@ In the order they are settled. Each one moves into "Shape" or "Decided while imp
 
 ## Status
 
-Planning.
+Planned. Implementation has not started.
 
 ## Source
 
