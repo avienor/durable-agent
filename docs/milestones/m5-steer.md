@@ -62,20 +62,46 @@ This list is a draft. It grows as each open decision below is settled.
 	)
 	```
 
-	A run ends with one of three kinds instead of one kind with a reason, so an answered run cannot carry a failure. `InputID` is a value whose contents other packages cannot read. Its form waits for the decision on how inputs are stored. Codex designed the second candidate, the single channel. The three end kinds, the opaque `InputID` and `Execution` come from it.
+	A run ends with one of three kinds instead of one kind with a reason, so an answered run cannot carry a failure. `InputID` is a value whose contents other packages cannot read. It is the input's row in `inputs`. Codex designed the second candidate, the single channel. The three end kinds, the opaque `InputID` and `Execution` come from it.
 - **`Send` returns once the input is committed.** `c.Send(ctx, text)` stores the input and returns its `InputID`. The frontend learns the rest from events: `InputQueued` if a run goes on, `InputJoined` when the input joins a run, then the run's end. pi's `submit` returns a submission with a `wait` instead. That was left out because it gives a second way to learn what the events already say, and needs its own tracking of each input.
 - **`Ask` and `Output` go.** `iona ask` stays as a command that exits: it opens the conversation, calls `Send`, prints events until the run ends, and closes. The loop lives in `cmd/iona`, and the durable package's tests move to `Open` and `Send` in the same change, so the core keeps one way to hand in an input.
 - **A failure says whether it needs advice.** `RunFailed` has a `Kind` next to its `Failure` string: `FailureOther`, or `FailureUsageLimit` when the plan's usage ran out. The durable package sets it where it has the error, with `errors.Is(err, model.ErrUsageLimit)`, and the CLI adds the link to the usage page as it does today. The kind keeps the event comparable, which an `error` field would not be. Codex's candidate proposed it.
+- **Schema version 3 stores each input as a row of `inputs`.** The row holds the text, the run it belongs to, and its state: `waiting`, `joined` or `dropped`. A joined input also holds where it joined: before the run's first turn, or after the tool results of an attempt (`after_attempt`, a foreign key into `attempts`). The row's `id` is the `InputID` and gives the order inputs were sent in. `runs.question` goes: the upgrade copies each run's question into `inputs` as joined before the first turn, in the same transaction as the rest of the upgrade.
+
+	```sql
+	CREATE TABLE inputs (
+		id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		run_id        INTEGER NOT NULL REFERENCES runs(id),
+		text          TEXT NOT NULL,
+		state         TEXT NOT NULL CHECK (state IN ('waiting', 'joined', 'dropped')),
+		after_attempt INTEGER CHECK (after_attempt >= 1), -- NULL: before the first turn
+		CHECK (state = 'joined' OR after_attempt IS NULL),
+		FOREIGN KEY (run_id, after_attempt) REFERENCES attempts(run_id, number)
+	) STRICT;
+	```
+
+	A waiting input belongs to the run it waits on. Each change of state shares a commit with what causes it:
+
+	| What happens | One commit | Events after it |
+	|---|---|---|
+	| `Send` while no run goes on | a new run with the input joined before its first turn, and its first attempt | `InputJoined` |
+	| `Send` while a run goes on | the input, waiting | `InputQueued` |
+	| The next turn starts after tool results | every waiting input joined after the attempt with the calls, and the next attempt | `InputJoined` for each, then `AttemptStarted` |
+	| The run answers with inputs waiting | the run's end, a new run, and the waiting inputs moved to it, joined before its first turn | `RunAnswered`, then `InputJoined` for each |
+	| The run fails or is aborted | the run's end, and every waiting input dropped | `InputDropped` for each, then `RunFailed` or `RunAborted` |
+
+	History sends the inputs joined before the first turn, then each turn, its tool results, and the inputs joined after it. `Run.Question` goes too: `Read` gives each turn the inputs that joined before it, and each run the inputs that were dropped. `next` learns of waiting inputs from the stored state, as it learns everything else, and the commit that joins them reads them in the same transaction, so an input sent at the same moment either joins this turn or waits for the next one.
+
+	Codex designed the second candidate. Both came out as one row per input tied to an attempt, so there was no choice to make. The `state` column, the foreign key into `attempts`, and tying a waiting input to its run come from Codex's.
 - **Plain lines, no TUI.** The core's reports are what a frontend shows and what tests check. A TUI waits for the product choice and comes as its own package that reads the same reports. pi durable shows its own behavior the same way: its examples are plain scripts with a fake model, and its TUI is a separate package.
 
 ## Open decisions
 
 In the order they are settled. Each one moves into "Shape" or "Decided while implementing" once the author decides it.
 
-1. **How inputs are stored.** Today a run has exactly one question (`runs.question`, `Run.Question`). A run with steers has several, which changes the schema, the history sent to the model and `iona show`.
-2. **What closing `iona chat` during a run is.** Today Ctrl-C ends the run as `aborted`. pi sends a request that a close stopped again.
-3. **What `iona chat -c` does with an unfinished run.** Resume it at once, or wait for `iona resume`.
-4. **What the run and the frontend share across goroutines**, and who writes it.
+1. **What closing `iona chat` during a run is.** Today Ctrl-C ends the run as `aborted`. pi sends a request that a close stopped again.
+2. **What `iona chat -c` does with an unfinished run.** Resume it at once, or wait for `iona resume`.
+3. **What the run and the frontend share across goroutines**, and who writes it. One constraint from Codex's review: `Send` must be able to commit while the run waits for the frontend to take an event, or a frontend that types and prints on two goroutines could block itself.
 
 ## Out of scope
 
