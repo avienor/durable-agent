@@ -21,7 +21,8 @@ var Bash = Tool{
 	Name: "bash",
 	Description: "Run a command with bash -c in the working directory. Standard output and error are merged, " +
 		"and you see the last 2000 lines or 50 KiB. A nonzero exit code makes the result an error. " +
-		"timeout is in seconds; null means 120. A command still running at its timeout is killed with its children.",
+		"timeout is in seconds; null means 120. A command still running at its timeout is killed with its children. " +
+		"Processes it leaves running in the background are killed when it exits, and the result is an error.",
 	Parameters: json.RawMessage(`{
 		"type": "object",
 		"properties": {
@@ -69,22 +70,31 @@ func runBash(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	cmd.WaitDelay = time.Second
 
 	err := cmd.Run()
-	if tctx.Err() != nil && cmd.Process != nil {
-		// exec stops watching tctx once bash exits, so cmd.Cancel misses a
-		// child bash left behind when the cancel came during WaitDelay.
+	// Nothing the call started outlives it: once its result is stored, no
+	// process may still be changing files, and a Ctrl-C could not reach one.
+	// pi lets such a process run. A process that leaves the group, as setsid
+	// does, still escapes.
+	left := false
+	if cmd.Process != nil {
+		left = syscall.Kill(-cmd.Process.Pid, 0) == nil // bash is gone; any member is a child it left
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	var exit *exec.ExitError
+	var failure error
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case tctx.Err() != nil:
 		return fmt.Errorf("timed out after %s; the command and its children were killed", timeout)
-	case errors.Is(err, exec.ErrWaitDelay):
-		return nil // the command succeeded; a background child kept the pipe
+	case err == nil, errors.Is(err, exec.ErrWaitDelay):
+		// ErrWaitDelay: bash succeeded, and a child it left held the output.
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
-		return fmt.Errorf("exit code %d", exit.ExitCode())
+		failure = fmt.Errorf("exit code %d", exit.ExitCode())
 	default:
 		return err // killed by a signal, or bash did not start
 	}
+	if left {
+		failure = errors.Join(failure, errors.New("the command left processes running in the background; they were killed"))
+	}
+	return failure
 }
