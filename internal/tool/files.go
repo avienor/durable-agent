@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Write writes a whole file. Running it twice writes the same bytes, but a
@@ -53,17 +53,23 @@ func runWrite(ctx context.Context, env Env, args json.RawMessage, out io.Writer)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := regular(path, a.Path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	// WriteFile keeps an existing file's permissions.
-	if err := os.WriteFile(path, []byte(a.Content), 0o644); err != nil {
+	// Not O_TRUNC: the file is emptied only once it is known to be regular.
+	// An existing file keeps its permissions.
+	f, err := openRegular(path, a.Path, os.O_WRONLY|os.O_CREATE)
+	if err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(out, "wrote %d bytes to %s\n", len(a.Content), a.Path)
+	defer f.Close()
+	if err := replace(f, []byte(a.Content)); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "wrote %d bytes to %s\n", len(a.Content), a.Path)
 	return err
 }
 
@@ -107,10 +113,12 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	unlock := lockFile(path)
 	defer unlock()
 
-	if err := regular(path, a.Path); err != nil {
+	f, err := openRegular(path, a.Path, os.O_RDWR)
+	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
@@ -128,24 +136,47 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	if err := ctx.Err(); err != nil {
 		return err // as in write: the last moment before the file changes
 	}
-	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+	if err := replace(f, []byte(edited)); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(out, "edited %s\n", a.Path)
 	return err
 }
 
-// regular returns an error unless the file at path is a regular file; name
-// is the path as the model gave it. A FIFO or a device can block in Open or
-// Read, where a cancel cannot reach, and hold the conversation's lock; bash
-// can still use one.
-func regular(path, name string) error {
-	info, err := os.Stat(path)
+// openRegular opens path with flag and returns an error unless it is a
+// regular file; name is the path as the model gave it. A FIFO or a device
+// can block in Open or Read, where a cancel cannot reach, and hold the
+// conversation's lock; bash can still use one. O_NONBLOCK keeps Open from
+// blocking, and the check is on the opened file, so the path cannot be
+// swapped for a FIFO between the two.
+func openRegular(path, name string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|syscall.O_NONBLOCK, 0o644)
+	if errors.Is(err, syscall.ENXIO) {
+		// A FIFO opened write-only with no reader.
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
 	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file", name)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// replace makes f hold exactly data.
+func replace(f *os.File, data []byte) error {
+	if err := f.Truncate(0); err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", name)
-	}
-	return nil
+	_, err := f.WriteAt(data, 0)
+	return err
 }

@@ -59,10 +59,7 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	}
 
 	path := resolve(env, a.Path)
-	if err := regular(path, a.Path); err != nil {
-		return err
-	}
-	f, err := os.Open(path)
+	f, err := openRegular(path, a.Path, os.O_RDONLY)
 	if err != nil {
 		return err
 	}
