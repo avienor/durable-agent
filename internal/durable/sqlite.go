@@ -8,10 +8,10 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
-// schemaVersion is the version of the layout in schemaV1 and schemaV2. A
+// schemaVersion is the version of the layout in schemaV1 to schemaV3. A
 // database that states a version openDB does not know was written by
 // another Iona, and openDB refuses it rather than misread it.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // schemaV1 stores each piece of state once. A run's messages are not stored as
 // messages: the question is a run's column, and the answer is put together
@@ -142,6 +142,26 @@ CREATE TABLE tool_runs (
 CREATE UNIQUE INDEX one_unended_tool_run ON tool_runs (run_id, attempt_no, part_no) WHERE ended_ms IS NULL;
 `
 
+// schemaV3 moves a run's question into inputs, so that a run can hold more
+// than one user input. An input waits until the run reaches the end of a tool
+// round, and then joins it. One the run never reached, because the run ended
+// without an answer, is dropped and never sent.
+const schemaV3 = `
+-- inputs holds every user input. id orders them as they were sent, and
+-- AUTOINCREMENT keeps an id a frontend was given from ever naming another
+-- input. A joined input sits in history before the run's first turn when
+-- after_attempt is NULL, and otherwise after that attempt's tool results.
+CREATE TABLE inputs (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id        INTEGER NOT NULL REFERENCES runs(id),
+	text          TEXT NOT NULL,
+	state         TEXT NOT NULL CHECK (state IN ('waiting', 'joined', 'dropped')),
+	after_attempt INTEGER CHECK (after_attempt >= 1),
+	CHECK (state = 'joined' OR after_attempt IS NULL),
+	FOREIGN KEY (run_id, after_attempt) REFERENCES attempts(run_id, number)
+) STRICT;
+`
+
 // openDB opens the database at path and creates the schema in an empty one.
 func openDB(path string) (*sql.DB, error) {
 	// WAL lets iona show read while another process writes. With WAL,
@@ -175,10 +195,10 @@ func openDB(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// ensureSchema creates the schema in an empty database, adds version 2's
-// tables to a version 1 database, accepts one at schemaVersion, and refuses
-// anything else. It runs in one transaction, so two processes opening a
-// database at once create or upgrade it once.
+// ensureSchema creates the schema in an empty database, upgrades one from an
+// earlier version, accepts one at schemaVersion, and refuses anything else.
+// It runs in one transaction, so two processes opening a database at once
+// create or upgrade it once, and a failed upgrade leaves it as it was.
 func ensureSchema(db *sql.DB, path string) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -190,45 +210,72 @@ func ensureSchema(db *sql.DB, path string) error {
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read the schema version of %s: %w", path, err)
 	}
-	switch version {
-	case schemaVersion:
+	switch {
+	case version == schemaVersion:
 		return nil
-	case 1:
-		if err := upgradeToV2(tx); err != nil {
-			return fmt.Errorf("upgrade %s to schema version 2: %w", path, err)
+	case version >= 1 && version < schemaVersion:
+		if err := upgrade(tx, version); err != nil {
+			return fmt.Errorf("upgrade %s: %w", path, err)
 		}
 		return tx.Commit()
-	case 0:
-		// Version 0 is SQLite's default, so only an empty database is new.
-		var objects int
-		if err := tx.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
-		}
-		if objects != 0 {
-			return fmt.Errorf("%s holds tables but no schema version, so Iona did not write it", path)
-		}
-	default:
+	case version != 0:
 		return fmt.Errorf("%s has schema version %d, and this iona knows only version %d", path, version, schemaVersion)
 	}
 
+	// Version 0 is SQLite's default, so only an empty database is new.
+	var objects int
+	if err := tx.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&objects); err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if objects != 0 {
+		return fmt.Errorf("%s holds tables but no schema version, so Iona did not write it", path)
+	}
 	if _, err := tx.Exec(schemaV1); err != nil {
 		return fmt.Errorf("create the schema in %s: %w", path, err)
 	}
-	if err := upgradeToV2(tx); err != nil {
+	if err := upgrade(tx, 1); err != nil {
 		return fmt.Errorf("create the schema in %s: %w", path, err)
 	}
 	return tx.Commit()
 }
 
-// upgradeToV2 adds schemaV2 to a database at version 1. A run from version 1
-// had no turn limit and was never stopped by an abort mark.
+// upgrades[v-1] takes a database from version v to version v+1.
+var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3}
+
+// upgrade takes a database from version from to schemaVersion, one version
+// at a time.
+func upgrade(tx *sql.Tx, from int) error {
+	for v := from; v < schemaVersion; v++ {
+		if err := upgrades[v-1](tx); err != nil {
+			return fmt.Errorf("to schema version %d: %w", v+1, err)
+		}
+	}
+	_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)) // a pragma takes no parameters
+	return err
+}
+
+// upgradeToV2 adds schemaV2. A run from version 1 had no turn limit and was
+// never stopped by an abort mark.
 func upgradeToV2(tx *sql.Tx) error {
 	if _, err := tx.Exec(schemaV2); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) SELECT id, 0 FROM runs`); err != nil {
-		return err
-	}
-	_, err := tx.Exec("PRAGMA user_version = 2")
+	_, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) SELECT id, 0 FROM runs`)
 	return err
+}
+
+// upgradeToV3 adds schemaV3. Each run's question becomes its first input,
+// joined before its first turn, and runs.question goes. Ordering by run keeps
+// the inputs' ids in the order the questions were asked.
+func upgradeToV3(tx *sql.Tx) error {
+	for _, q := range []string{
+		schemaV3,
+		`INSERT INTO inputs (run_id, text, state) SELECT id, question, 'joined' FROM runs ORDER BY id`,
+		`ALTER TABLE runs DROP COLUMN question`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
 }

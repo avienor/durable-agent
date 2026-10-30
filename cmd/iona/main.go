@@ -182,8 +182,8 @@ func resume(ctx context.Context, arg string) error {
 	return explain(id, err)
 }
 
-// show prints a conversation: each question, the attempts that failed to
-// answer it, and the answer.
+// show prints a conversation: each input where it joined, the attempts that
+// failed, the answer, and the inputs that were never sent.
 func show(arg string) error {
 	id, err := durable.ParseID(arg)
 	if err != nil {
@@ -200,9 +200,11 @@ func show(arg string) error {
 		return err
 	}
 	for _, r := range c.Runs {
-		fmt.Printf("user: %s\n", r.Question.Text())
 		answer, ok := r.Answer()
 		for i, turn := range r.Turns {
+			for _, in := range turn.Inputs {
+				fmt.Printf("user: %s\n", in.Text())
+			}
 			for n, a := range turn.Attempts {
 				if a.Failure != "" {
 					fmt.Printf("  attempt %d failed: %s\n", n+1, a.Failure)
@@ -229,6 +231,9 @@ func show(arg string) error {
 		}
 		if r.Failure != "" {
 			fmt.Printf("  run failed: %s\n", r.Failure)
+		}
+		for _, in := range r.Dropped {
+			fmt.Printf("  not sent: %s\n", in.Text())
 		}
 	}
 	return nil

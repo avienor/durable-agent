@@ -2,10 +2,15 @@ package durable
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/avienor/iona/internal/model"
 )
 
 // Open creates Iona's directory on first use: nothing else may have made it.
@@ -53,7 +58,7 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 		setup string
 		want  string
 	}{
-		{name: "newer version", setup: "PRAGMA user_version = 3", want: "schema version 3"},
+		{name: "newer version", setup: fmt.Sprintf("PRAGMA user_version = %d", schemaVersion+1), want: fmt.Sprintf("schema version %d", schemaVersion+1)},
 		{name: "foreign tables", setup: "CREATE TABLE notes (body TEXT)", want: "no schema version"},
 	}
 	for _, tt := range tests {
@@ -80,47 +85,83 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 	}
 }
 
-// A database from schema version 1 gains version 2's tables, and its
-// conversations stay readable.
-func TestOpenUpgradesVersion1(t *testing.T) {
-	dir := t.TempDir()
-	db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+// A database from an earlier schema version is upgraded in place. Each run's
+// question becomes its first input, so its conversations still show and a
+// follow-up still sends them.
+func TestOpenUpgrades(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
-	for _, q := range []string{
+	v1 := []string{
 		schemaV1,
-		"PRAGMA user_version = 1",
 		`INSERT INTO conversations (id, created_ms) VALUES ('` + id + `', 1)`,
 		`INSERT INTO runs (id, conversation_id, ordinal, question, model, ended_ms, stop_reason) VALUES (7, '` + id + `', 1, 'Hi?', 'gpt-a', 3, 'stop')`,
 		`INSERT INTO attempts (run_id, number, started_ms, ended_ms, stop_reason) VALUES (7, 1, 2, 3, 'stop')`,
 		`INSERT INTO deltas (run_id, attempt_no, seq, part_no, text) VALUES (7, 1, 1, 0, 'Hello')`,
-	} {
-		if _, err := db.Exec(q); err != nil {
-			t.Fatal(err)
-		}
 	}
-	db.Close()
+	tests := []struct {
+		name  string
+		setup []string
+	}{
+		{name: "version 1", setup: append(slices.Clone(v1), "PRAGMA user_version = 1")},
+		{name: "version 2", setup: append(slices.Clone(v1),
+			schemaV2,
+			`INSERT INTO run_control (run_id, max_turns) VALUES (7, 0)`,
+			"PRAGMA user_version = 2")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, q := range tt.setup {
+				if _, err := db.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db.Close()
 
-	h, err := Open(dir, nil, Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.Close()
-	var version, maxTurns int
-	if err := h.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
-		t.Errorf("schema version = %d, %v; want 2", version, err)
-	}
-	if err := h.db.QueryRow("SELECT max_turns FROM run_control WHERE run_id = 7").Scan(&maxTurns); err != nil || maxTurns != 0 {
-		t.Errorf("run_control of the old run: max_turns %d, %v; want a row with no limit", maxTurns, err)
-	}
-	pid, _ := ParseID(id)
-	c, err := h.Read(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if answer, ok := c.Runs[0].Answer(); !ok || answer.Text() != "Hello" {
-		t.Errorf("old answer = %q, %v; want %q", answer.Text(), ok, "Hello")
+			m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Hi again")}}}}
+			h, err := Open(dir, m, Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			var version, maxTurns, questions int
+			if err := h.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+				t.Errorf("schema version = %d, %v; want %d", version, err, schemaVersion)
+			}
+			if err := h.db.QueryRow("SELECT max_turns FROM run_control WHERE run_id = 7").Scan(&maxTurns); err != nil || maxTurns != 0 {
+				t.Errorf("run_control of the old run: max_turns %d, %v; want a row with no limit", maxTurns, err)
+			}
+			if err := h.db.QueryRow("SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'question'").Scan(&questions); err != nil || questions != 0 {
+				t.Errorf("runs.question: %d columns, %v; want it gone", questions, err)
+			}
+
+			pid, _ := ParseID(id)
+			c, err := h.Read(pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := c.Runs[0].Turns[0]
+			if want := []model.Message{model.UserText("Hi?")}; !reflect.DeepEqual(first.Inputs, want) {
+				t.Errorf("old run's inputs = %+v, want %+v", first.Inputs, want)
+			}
+			if answer, ok := c.Runs[0].Answer(); !ok || answer.Text() != "Hello" {
+				t.Errorf("old answer = %q, %v; want %q", answer.Text(), ok, "Hello")
+			}
+
+			if _, err := h.Ask(t.Context(), Question{Conversation: pid, Text: "Again?", Model: "gpt-a"}, Output{}); err != nil {
+				t.Fatalf("Ask: %v", err)
+			}
+			want := []model.HistoryMessage{
+				model.UserText("Hi?"),
+				assistant("gpt-a", model.Stop, model.Text{Text: "Hello"}),
+				model.UserText("Again?"),
+			}
+			if got := m.requests[0].Messages; !reflect.DeepEqual(got, want) {
+				t.Errorf("follow-up sent %+v,\nwant %+v", got, want)
+			}
+		})
 	}
 }

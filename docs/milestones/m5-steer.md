@@ -118,7 +118,7 @@ Example: the model runs `bash` with `npm test`. The user types "use pnpm, not np
 
 ## Status
 
-Planned. Implementation has not started.
+In progress. Schema version 3 is in: each run's inputs are rows of `inputs`, and a version 1 or 2 database is upgraded when it is opened. An upgrade of a copy of a real version 2 database gave each of its 12 runs one input, and `iona show` printed its 11 conversations as before.
 
 ## Source
 

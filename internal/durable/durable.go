@@ -218,20 +218,22 @@ type Conversation struct {
 	Runs []Run
 }
 
-// Run is one question and the turns that answered it.
+// Run is the turns that answered the user's inputs, from the first input
+// until the model finished an answer or the run ended without one.
 type Run struct {
-	Question   model.Message
 	Model      string           // the slug asked
 	StopReason model.StopReason // empty while the run is unfinished
 	Failure    string           // why it ended with error, when no attempt says
 	Turns      []Turn
+	Dropped    []model.Message // inputs never sent: the run ended without an answer before they joined
 }
 
-// Turn is one response from the model: the attempts to get it, and the tool
-// calls in it.
+// Turn is one response from the model: the inputs that joined just before
+// it, the attempts to get it, and the tool calls in it.
 type Turn struct {
-	Attempts []Attempt // only the last one went to the model
-	Calls    []Call    // the last attempt's calls, in order
+	Inputs   []model.Message // user messages, in the order they were sent
+	Attempts []Attempt       // only the last one went to the model
+	Calls    []Call          // the last attempt's calls, in order
 }
 
 // Attempt is one request for a turn.

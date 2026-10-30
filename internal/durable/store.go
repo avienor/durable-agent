@@ -16,10 +16,26 @@ import (
 
 // run is a stored run, as the harness needs it to send the run's request.
 type run struct {
-	id       int64
-	ordinal  int
-	question string
-	model    string
+	id      int64
+	ordinal int
+	model   string
+}
+
+// inputState is where a user input stands: waiting for the end of the run's
+// tool round, joined to the run's history, or dropped because the run ended
+// without an answer before it could join.
+type inputState string
+
+const (
+	inputJoined  inputState = "joined"
+	inputDropped inputState = "dropped"
+)
+
+// input is a stored user input of a run.
+type input struct {
+	text  string
+	state inputState
+	after int // the attempt it joined after; 0 when it joined before the first turn
 }
 
 // querier is the database or a transaction.
@@ -87,14 +103,17 @@ func (h *Harness) accept(id ID, create bool, q Question) (run, error) {
 		return run{}, err
 	}
 
-	r := run{question: q.Text, model: q.Model}
+	r := run{model: q.Model}
 	err = tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
 	if err != nil {
 		return run{}, err
 	}
-	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, question, model) VALUES (?, ?, ?, ?) RETURNING id`,
-		id.s, r.ordinal, r.question, r.model).Scan(&r.id)
+	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, model) VALUES (?, ?, ?) RETURNING id`,
+		id.s, r.ordinal, r.model).Scan(&r.id)
 	if err != nil {
+		return run{}, err
+	}
+	if _, err := tx.Exec(`INSERT INTO inputs (run_id, text, state) VALUES (?, ?, ?)`, r.id, q.Text, inputJoined); err != nil {
 		return run{}, err
 	}
 	if _, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) VALUES (?, ?)`, r.id, h.cfg.MaxTurns); err != nil {
@@ -129,8 +148,8 @@ func (h *Harness) workdir(id ID) (string, error) {
 // openRun returns the conversation's unfinished run, or false if every run
 // has ended.
 func (h *Harness) openRun(id ID) (r run, found bool, err error) {
-	err = h.db.QueryRow(`SELECT id, ordinal, question, model FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).
-		Scan(&r.id, &r.ordinal, &r.question, &r.model)
+	err = h.db.QueryRow(`SELECT id, ordinal, model FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).
+		Scan(&r.id, &r.ordinal, &r.model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run{}, false, nil
 	}
@@ -571,21 +590,49 @@ func (h *Harness) runs(id ID, last int) ([]storedRun, error) {
 	err := each(h.db, func(rows *sql.Rows) error {
 		var s storedRun
 		var reason, failure sql.NullString
-		if err := rows.Scan(&s.id, &s.ordinal, &s.question, &s.model, &reason, &failure); err != nil {
+		if err := rows.Scan(&s.id, &s.ordinal, &s.model, &reason, &failure); err != nil {
 			return err
 		}
 		s.reason, s.failure = model.StopReason(reason.String), failure.String
 		list = append(list, s)
 		return nil
-	}, `SELECT r.id, r.ordinal, r.question, r.model, r.stop_reason, c.failure
+	}, `SELECT r.id, r.ordinal, r.model, r.stop_reason, c.failure
 		FROM runs r JOIN run_control c ON c.run_id = r.id
 		WHERE r.conversation_id = ? AND r.ordinal <= ? ORDER BY r.ordinal`, id.s, last)
 	return list, err
 }
 
+// inputs returns run's inputs in the order they were sent.
+func (h *Harness) inputs(run int64) ([]input, error) {
+	var list []input
+	err := each(h.db, func(rows *sql.Rows) error {
+		var in input
+		if err := rows.Scan(&in.text, &in.state, &in.after); err != nil {
+			return err
+		}
+		list = append(list, in)
+		return nil
+	}, `SELECT text, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
+	return list, err
+}
+
+// joinedAfter returns, as user messages, the inputs in list that joined
+// after attempt n, or before the first turn when n is 0.
+func joinedAfter(list []input, n int) []model.Message {
+	var msgs []model.Message
+	for _, in := range list {
+		if in.state == inputJoined && in.after == n {
+			msgs = append(msgs, model.UserText(in.text))
+		}
+	}
+	return msgs
+}
+
 // history returns the messages to send for r: every earlier run, then r so
-// far. A run sends its question, then for each turn the turn's last attempt
-// and the results of its calls. Failed attempts of a turn are never sent.
+// far. A run sends the inputs that joined before its first turn, then for
+// each turn the turn's last attempt, the results of its calls, and the inputs
+// that joined after them. Failed attempts of a turn are never sent, and
+// neither are inputs that did not join.
 func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 	list, err := h.runs(id, r.ordinal)
 	if err != nil {
@@ -593,7 +640,13 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 	}
 	var msgs []model.HistoryMessage
 	for _, sr := range list {
-		msgs = append(msgs, model.UserText(sr.question))
+		ins, err := h.inputs(sr.id)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range joinedAfter(ins, 0) {
+			msgs = append(msgs, m)
+		}
 		s, err := h.load(sr.run)
 		if err != nil {
 			return nil, err
@@ -616,6 +669,9 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 				if c.result != nil {
 					msgs = append(msgs, *c.result)
 				}
+			}
+			for _, m := range joinedAfter(ins, a.n) {
+				msgs = append(msgs, m)
 			}
 		}
 	}
@@ -711,8 +767,17 @@ func (h *Harness) Read(id ID) (Conversation, error) {
 		if err != nil {
 			return Conversation{}, err
 		}
-		out := Run{Question: model.UserText(sr.question), Model: sr.model, StopReason: sr.reason, Failure: sr.failure}
-		var turn Turn
+		ins, err := h.inputs(sr.id)
+		if err != nil {
+			return Conversation{}, err
+		}
+		out := Run{Model: sr.model, StopReason: sr.reason, Failure: sr.failure}
+		for _, in := range ins {
+			if in.state == inputDropped {
+				out.Dropped = append(out.Dropped, model.UserText(in.text))
+			}
+		}
+		turn := Turn{Inputs: joinedAfter(ins, 0)}
 		for i, a := range s.attempts {
 			msg, err := h.message(sr.id, a.n, sr.model, a.reason)
 			if err != nil {
@@ -730,7 +795,7 @@ func (h *Harness) Read(id ID) (Conversation, error) {
 				turn.Calls = append(turn.Calls, call)
 			}
 			out.Turns = append(out.Turns, turn)
-			turn = Turn{}
+			turn = Turn{Inputs: joinedAfter(ins, a.n)}
 		}
 		c.Runs = append(c.Runs, out)
 	}
