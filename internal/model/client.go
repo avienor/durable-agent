@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 )
 
 // baseURL is the public API. The plan-usage docs forbid ChatGPT's own
@@ -45,11 +47,18 @@ var ErrUsageLimit = errors.New("ChatGPT plan usage limit reached")
 
 const codeUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
-// ErrBrokenStream matches a stream that broke, ended early or could not be
-// parsed before the response ended. The server said nothing about why, so
-// asking again may work. It never matches an error the server reported or
-// one onText returned.
+// ErrBrokenStream matches a stream that broke, ended early, went silent or
+// could not be parsed before the response ended. The server said nothing
+// about why, so asking again may work. It never matches an error the server
+// reported or one onText returned.
 var ErrBrokenStream = errors.New("broken stream")
+
+// streamIdle is how long Turn waits for the server to send anything, from
+// the request on, before it calls the stream broken. A reasoning model may
+// send nothing while it thinks, so this is minutes, not seconds.
+const streamIdle = 5 * time.Minute
+
+var errSilent = errors.New("the server sent nothing")
 
 // Error is a failure the server reported, before or during the stream.
 type Error struct {
@@ -91,6 +100,7 @@ type Client struct {
 	accessToken func(context.Context) (string, error)
 	baseURL     string
 	http        *http.Client
+	idle        time.Duration // streamIdle, shorter in tests
 }
 
 // New returns a client that asks accessToken for a bearer token before each
@@ -103,8 +113,8 @@ func New(accessToken func(context.Context) (string, error)) *Client {
 // against a fake server.
 func newClient(accessToken func(context.Context) (string, error), baseURL string) *Client {
 	// No client timeout: an answer can stream for minutes. The caller's ctx
-	// bounds every request instead.
-	return &Client{accessToken: accessToken, baseURL: baseURL, http: &http.Client{}}
+	// bounds every request instead, and Turn gives up on a silent stream.
+	return &Client{accessToken: accessToken, baseURL: baseURL, http: &http.Client{}, idle: streamIdle}
 }
 
 // Models returns the slugs of the models the account may use, sorted.
@@ -142,20 +152,26 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 // Turn always returns the assistant message, with what arrived so far and a
 // stop reason, even when err is not nil: err is nil exactly when the reason is
 // Stop. Once the stream has ended, a later cancellation does not change the
-// result. Turn never retries.
+// result. A stream the server leaves silent for too long is broken. Turn
+// never retries.
 func (c *Client) Turn(ctx context.Context, req Request, onText func(TextDelta) error) (Message, error) {
 	a := answer{model: req.Model}
+	sctx, stall := context.WithCancelCause(ctx)
+	defer stall(nil)
+	watchdog := time.AfterFunc(c.idle, func() { stall(errSilent) })
+	defer watchdog.Stop()
 	err := func() error {
 		body, err := encodeRequest(req)
 		if err != nil {
 			return err
 		}
-		resp, err := c.send(ctx, http.MethodPost, "/responses", body)
+		resp, err := c.send(sctx, http.MethodPost, "/responses", body)
 		if err != nil {
 			return err
 		}
 		defer resp.Body.Close()
-		return a.read(ctx, resp, onText)
+		resp.Body = heartbeat{resp.Body, watchdog, c.idle}
+		return a.read(sctx, resp, onText)
 	}()
 
 	switch {
@@ -165,9 +181,27 @@ func (c *Client) Turn(ctx context.Context, req Request, onText func(TextDelta) e
 		// However the failure showed itself (a refused token lock, a read
 		// error on a closed body), the cause was the cancel.
 		return a.message(StopAborted), fmt.Errorf("answer aborted: %w", ctx.Err())
+	case errors.Is(context.Cause(sctx), errSilent):
+		return a.message(StopError), fmt.Errorf("%w: %w for %s", ErrBrokenStream, errSilent, c.idle)
 	default:
 		return a.message(StopError), err
 	}
+}
+
+// heartbeat is a response body that pushes the watchdog back by idle
+// whenever bytes arrive.
+type heartbeat struct {
+	io.ReadCloser
+	watchdog *time.Timer
+	idle     time.Duration
+}
+
+func (h heartbeat) Read(p []byte) (int, error) {
+	n, err := h.ReadCloser.Read(p)
+	if n > 0 {
+		h.watchdog.Reset(h.idle)
+	}
+	return n, err
 }
 
 // send makes one request with a fresh bearer token. A status other than 2xx

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // request is what the fake server saw of one request.
@@ -399,6 +401,76 @@ func TestTurnAbortedWithAnswerBuffered(t *testing.T) {
 	}
 	if len(deltas) != 1 || msg.StopReason != StopAborted || msg.Text() != "Par" {
 		t.Errorf("message = %+v after deltas %v, want an aborted message holding only %q", msg, deltas, "Par")
+	}
+}
+
+// A server that goes silent, before the answer starts or partway through,
+// breaks the stream once it has sent nothing for idle. The text that
+// arrived stays in the message.
+func TestTurnGivesUpOnSilence(t *testing.T) {
+	head, err := os.ReadFile(filepath.Join("testdata", "interrupted.sse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		sent []byte // what the server sends before it goes silent
+		text string
+	}{
+		{name: "before the response", text: ""},
+		{name: "mid-stream", sent: head, text: "Par"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+				if tt.sent != nil {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Write(tt.sent)
+					w.(http.Flusher).Flush()
+				}
+				<-r.Context().Done()
+			})
+			c.idle = 50 * time.Millisecond
+
+			msg, err := c.Turn(t.Context(), ask("Capital of France?"), nil)
+			if !errors.Is(err, ErrBrokenStream) {
+				t.Errorf("err = %v, want it to match ErrBrokenStream", err)
+			}
+			if msg.StopReason != StopError || msg.Text() != tt.text {
+				t.Errorf("message = %+v, want a message stopped by an error holding %q", msg, tt.text)
+			}
+		})
+	}
+}
+
+// A slow stream is not a silent one: the wait for idle starts over whenever
+// the server sends something, so an answer may take longer than idle.
+func TestTurnWaitsOutASlowStream(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "completed.sse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const idle = 100 * time.Millisecond
+	c, _ := newFake(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for ev := range bytes.SplitAfterSeq(data, []byte("\n\n")) {
+			time.Sleep(idle / 3)
+			w.Write(ev)
+			w.(http.Flusher).Flush()
+		}
+	})
+	c.idle = idle
+
+	start := time.Now()
+	msg, err := c.Turn(t.Context(), ask("Capital of France?"), nil)
+	if err != nil {
+		t.Fatalf("Turn failed: %v", err)
+	}
+	if took := time.Since(start); took <= idle {
+		t.Fatalf("the answer took %s, want longer than idle (%s) for the test to mean anything", took, idle)
+	}
+	if msg.StopReason != Stop || msg.Text() != "Paris." {
+		t.Errorf("message = %+v, want the whole answer", msg)
 	}
 }
 
