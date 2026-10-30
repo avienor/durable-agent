@@ -82,7 +82,8 @@ func decode(args json.RawMessage, v any) error {
 }
 
 // resolve returns path as the call means it: relative to env.Dir unless it
-// is absolute.
+// is absolute. It cleans ".." by the path's text, as pi does, so after a
+// symlink "link/../f" names a different file than bash would open.
 func resolve(env Env, path string) string {
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
@@ -103,7 +104,7 @@ var files struct {
 func lockFile(path string) (unlock func()) {
 	// "f" and its absolute path are one file: path is relative when env.Dir
 	// is empty. A symlink and its target are one file too. A path that does
-	// not exist yet is its own key.
+	// not exist yet is its own key, and so is each hard link to one file.
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
