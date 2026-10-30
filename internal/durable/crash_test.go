@@ -8,7 +8,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -42,21 +45,25 @@ func TestMain(m *testing.M) {
 // that crashes in a tool call: see callAndHang.
 const crashToolEnv = "IONA_TEST_CRASH_TOOL"
 
-// callAndHang asks a question in dir whose answer calls the tool name,
-// declared replay-safe if it is "read". The tool writes "before", and the
-// process prints the conversation's ID and then the output once it is
-// committed, and hangs in the call until it is killed.
+// callAndHang asks a question in dir, which is also where tools run, whose
+// answer calls the tool name. The call writes "before", and the process
+// prints the conversation's ID and then the output once it is committed,
+// and hangs in the call until it is killed. A bash call is the built-in
+// one: its command also stores its process group in "pid" and adds a line
+// to "runs" each time it runs. The built-in read ends too soon to be killed
+// in, so a read call is a stand-in that is replay-safe, as read is.
 func callAndHang(dir, name string) {
-	replay := tool.Unsafe
+	t := tool.Bash
+	args := `{"command": "echo $$ > pid; echo ran >> runs; echo before; sleep 60", "timeout": null}`
 	if name == "read" {
-		replay = tool.Safe
+		t = tool.Tool{Name: name, Replay: tool.Safe, Run: func(_ context.Context, _ tool.Env, _ json.RawMessage, out io.Writer) error {
+			io.WriteString(out, "before\n")
+			select {} // never returns: the process is killed in the call
+		}}
+		args = `{"path": "notes.txt", "offset": null, "limit": null}`
 	}
-	hang := tool.Tool{Name: name, Replay: replay, Run: func(_ context.Context, _ tool.Env, _ json.RawMessage, out io.Writer) error {
-		io.WriteString(out, "before\n")
-		select {} // never returns: the process is killed in the call
-	}}
-	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", name, "{}")}}}}
-	h, err := Open(dir, m, Config{Tools: []tool.Tool{hang}})
+	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", name, args)}}}}
+	h, err := Open(dir, m, Config{Tools: []tool.Tool{t}, Dir: dir})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -170,9 +177,9 @@ func TestResumeAfterSIGKILL(t *testing.T) {
 }
 
 // A process killed with SIGKILL in a tool call leaves the call's intent and
-// the output it showed. Another process resumes the run: a replay-safe read
-// runs again, and an unsafe bash call reaches the model as interrupted, with
-// that output.
+// the output it showed. Another process resumes the run with the built-in
+// tools: a read runs again, and a bash call is not run again but reaches
+// the model as interrupted, with that output.
 func TestResumeAfterSIGKILLInACall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a process")
@@ -208,18 +215,19 @@ func TestResumeAfterSIGKILLInACall(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd.Wait()
+			if name == "bash" {
+				// A killed Iona cannot stop the command, as ADR-0006 says.
+				data, _ := os.ReadFile(filepath.Join(dir, "pid"))
+				if pgid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+					t.Cleanup(func() { syscall.Kill(-pgid, syscall.SIGKILL) })
+				}
+			}
 
-			ran := false
-			again := fakeTool(name, tool.Unsafe, func(_ context.Context, _ string, out io.Writer) error {
-				ran = true
-				_, err := io.WriteString(out, "read again\n")
-				return err
-			})
-			if name == "read" {
-				again.Replay = tool.Safe
+			if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("read again\n"), 0o644); err != nil {
+				t.Fatal(err)
 			}
 			m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "ok")}}}}
-			h, err := Open(dir, m, Config{Tools: []tool.Tool{again}})
+			h, err := Open(dir, m, Config{Tools: tool.Coding()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -231,12 +239,13 @@ func TestResumeAfterSIGKILLInACall(t *testing.T) {
 			res := m.requests[0].Messages[2].(model.ToolResultMessage)
 			switch name {
 			case "read":
-				if !ran || res.Text != "read again\n" || res.IsError {
-					t.Errorf("ran again: %v, result %+v; want the read run again", ran, res)
+				if res.Text != "read again\n" || res.IsError {
+					t.Errorf("result %+v; want the read run again", res)
 				}
 			case "bash":
-				if ran || !res.IsError || !strings.HasPrefix(res.Text, "before\n") || !strings.Contains(res.Text, "interrupted") {
-					t.Errorf("ran again: %v, result %+v; want no run and interrupted with the shown output", ran, res)
+				runs, _ := os.ReadFile(filepath.Join(dir, "runs"))
+				if string(runs) != "ran\n" || !res.IsError || !strings.HasPrefix(res.Text, "before\n") || !strings.Contains(res.Text, "interrupted") {
+					t.Errorf("runs %q, result %+v; want one run and interrupted with the shown output", runs, res)
 				}
 			}
 		})
