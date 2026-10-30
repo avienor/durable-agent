@@ -232,6 +232,27 @@ func TestBashKillsItsChildren(t *testing.T) {
 	}
 }
 
+// A process the command leaves running in the background is killed when the
+// command exits, before its timeout, and the result says so.
+func TestBashKillsWhatItLeavesRunning(t *testing.T) {
+	for _, tt := range []struct{ name, command string }{
+		{"holding the output", "sleep 30 & echo $! > pid"},
+		{"output redirected", "sleep 30 > /dev/null 2>&1 & echo $! > pid"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			args := fmt.Sprintf(`{"command": %q, "timeout": 30}`, tt.command)
+			_, err := run(t, t.Context(), Bash, dir, args)
+			if err == nil || !strings.Contains(err.Error(), "killed") {
+				t.Errorf("got %v, want an error that says what was killed", err)
+			}
+			data, _ := os.ReadFile(filepath.Join(dir, "pid"))
+			pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+			waitFor(t, func() bool { return gone(pid) })
+		})
+	}
+}
+
 // gone reports whether process pid has ended (a zombie has ended).
 func gone(pid int) bool {
 	if syscall.Kill(pid, 0) != nil {
