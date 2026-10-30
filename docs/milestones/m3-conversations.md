@@ -1,5 +1,7 @@
 # M3: Durable conversations
 
+> The plan for a finished milestone, as it stood when the milestone ended. It is not kept up to date: the code, the tests and the [ADRs](../adr/) say how Iona works now.
+
 ## Goal
 
 Store every conversation so that a crash loses nothing the user has seen. `iona ask` keeps the question and the answer in a conversation that the user can continue later. A run that a crash cut off finishes when the user resumes it. This milestone builds the durable layer on top of M2's model client, the way pi's `durable` sits on `pi-ai`. The durable layer is a core package and the CLI only drives it ([ADR-0001](../adr/0001-core-is-a-library.md)).

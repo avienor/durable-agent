@@ -1,5 +1,7 @@
 # M2: `iona ask`
 
+> The plan for a finished milestone, as it stood when the milestone ended. It is not kept up to date: the code, the tests and the [ADRs](../adr/) say how Iona works now.
+
 ## Goal
 
 Ask the model one question and print the answer as it streams in, paid for by the user's ChatGPT plan. Nothing is stored. This milestone builds the model layer that the durable harness (M3) will sit on, the way pi's `durable` sits on `pi-ai`. The model layer is a core package and the CLI only drives it ([ADR-0001](../adr/0001-core-is-a-library.md)).

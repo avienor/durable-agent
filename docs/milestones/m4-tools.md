@@ -1,5 +1,7 @@
 # M4: Tools and the agent loop
 
+> The plan for a finished milestone, as it stood when the milestone ended. It is not kept up to date: the code, the tests and the [ADRs](../adr/) say how Iona works now.
+
 ## Goal
 
 Let the model use tools. When a turn has tool calls, Iona runs them, stores their results, and requests the next turn with the results, until a turn answers without tool calls. A run therefore has one or more turns. Each tool call's intent is committed before the tool runs, so a call that a crash cut off is found on resume and ends in a known way. The tools are `read`, `bash`, `write` and `edit`, the four that pi durable ships.

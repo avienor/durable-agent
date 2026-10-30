@@ -1,6 +1,6 @@
 # Milestones
 
-Each milestone has a spec in this folder (`m<N>-<name>.md`) and is built on a branch of the same name. pi durable is the main reference: before a milestone's core decisions, read how pi durable does it ([README](https://github.com/earendil-works/pi/tree/main/packages/durable)).
+Each milestone has a spec in this folder (`m<N>-<name>.md`) and is built on a branch of the same name. A spec is the plan while its milestone is built. Once the milestone is done, the spec stays as it was and later work does not update it, so the specs of done milestones describe the past. The code, the tests and the [ADRs](../adr/) describe Iona now. pi durable is the main reference: before a milestone's core decisions, read how pi durable does it ([README](https://github.com/earendil-works/pi/tree/main/packages/durable)).
 
 ## Done
 
