@@ -31,6 +31,10 @@ var shownBeforeCrash = []string{"one ", "two ", "three "}
 // deltas, and hangs until it is killed.
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(crashDirEnv); dir != "" {
+		if os.Getenv(crashSteerEnv) != "" {
+			steerAndHang(dir)
+			return
+		}
 		if name := os.Getenv(crashToolEnv); name != "" {
 			callAndHang(dir, name)
 			return
@@ -70,6 +74,44 @@ func callAndHang(dir, name string) {
 	}
 	printEvents(h, "Go.")
 	os.Exit(3) // unreachable: the call never returns
+}
+
+// crashSteerEnv, with crashDirEnv, tells the test binary to act as a process
+// that crashes after a steer is committed and before it joins: see
+// steerAndHang.
+const crashSteerEnv = "IONA_TEST_CRASH_STEER"
+
+// steerAndHang asks a question in dir whose answer calls a tool that never
+// returns. During the call it sends a steer, prints the conversation's ID
+// once the steer is reported as queued, so committed, and hangs until it is
+// killed.
+func steerAndHang(dir string) {
+	hang := tool.Tool{Name: "hang", Replay: tool.Unsafe, Run: func(context.Context, tool.Env, json.RawMessage, io.Writer) error {
+		select {} // never returns: the process is killed in the call
+	}}
+	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "hang", "{}")}}}}
+	h, err := Open(dir, m, Config{Tools: []tool.Tool{hang}})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	c, err := h.Open(ID{}, "gpt-a")
+	if err == nil {
+		_, err = c.Send("Run the tests.")
+	}
+	for ev := range c.Events() {
+		if err != nil {
+			break
+		}
+		switch ev.(type) {
+		case CallStarted:
+			_, err = c.Send("Use pnpm.")
+		case InputQueued:
+			fmt.Println(c.ID())
+		}
+	}
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(2) // the call never returns, unless something failed
 }
 
 func askAndHang(dir string) {
@@ -250,4 +292,62 @@ func TestResumeAfterSIGKILLInACall(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A process killed after a steer was committed, while it waited for the
+// tool round to end, loses nothing: the resumed run reports the steer as
+// waiting, and it joins after the cut-off call's result.
+func TestSteerSurvivesSIGKILL(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts a process")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(os.Environ(), crashDirEnv+"="+dir, crashSteerEnv+"=1")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read the conversation's ID: %v", err)
+	}
+	id, err := ParseID(strings.TrimSpace(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Kill(); err != nil { // SIGKILL
+		t.Fatal(err)
+	}
+	cmd.Wait()
+
+	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Using pnpm.")}}}}
+	h, err := Open(dir, m, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	call := callTo("c1", "hang", "{}")
+	result := tool.Result(call, tool.Output{}, errCallInterrupted)
+	checkEvents(t, resume(t, h, id), []Event{
+		CallEnded{Result: result},
+		InputQueued{Input: InputID{2}, Text: "Use pnpm."},
+		InputJoined{InputID{2}},
+		AttemptStarted{Turn: 2, Attempt: 1},
+		Text{Delta: text(0, "Using pnpm.")},
+		RunAnswered{},
+	})
+	checkHistory(t, m, 0, []model.HistoryMessage{
+		model.UserText("Run the tests."),
+		model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}},
+		result,
+		model.UserText("Use pnpm."),
+	})
 }
