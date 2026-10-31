@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -22,9 +23,9 @@ import (
 	"github.com/avienor/iona/internal/tool"
 )
 
-const usage = "usage: iona login | iona logout | iona models | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
+const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
 
-// defaultModel is the model iona ask uses without -model: the one in
+// defaultModel is the model a new conversation asks without -model: the one in
 // OpenAI's plan-usage example. iona models lists the others.
 const defaultModel = "gpt-6.1-sol"
 
@@ -66,6 +67,8 @@ func run(args []string) error {
 		return logout(ctx)
 	case "models":
 		return models(ctx)
+	case "chat":
+		return chat(rest)
 	case "ask":
 		return ask(ctx, rest)
 	case "show":
@@ -141,13 +144,9 @@ func ask(ctx context.Context, args []string) (err error) {
 	if question == "" {
 		return errors.New(usage)
 	}
-	var id durable.ID
-	if *conv != "" {
-		if id, err = durable.ParseID(*conv); err != nil {
-			return err
-		}
-	} else if *slug == "" {
-		*slug = defaultModel
+	id, slugFor, err := target(*conv, *slug)
+	if err != nil {
+		return err
 	}
 
 	h, err := harness()
@@ -155,7 +154,7 @@ func ask(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, *slug)
+	c, err := h.Open(id, slugFor)
 	if err != nil {
 		return err
 	}
@@ -172,6 +171,144 @@ func ask(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	return follow(ctx, c, &p)
+}
+
+// chat keeps a conversation open, a new one or with -c an existing one,
+// sends it each line read, and prints its runs as they go. A line typed
+// during a run steers it. Ctrl-C stops the run going on and keeps chat
+// open; Ctrl-D leaves. Leaving during a run leaves it unfinished, and the
+// next chat -c, ask -c or resume goes on with it.
+func chat(args []string) (err error) {
+	flags := flag.NewFlagSet("chat", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	slug := flags.String("model", "", "the model to ask; iona models lists them. Default: the conversation's last, or "+defaultModel)
+	conv := flags.String("c", "", "the conversation to continue")
+	if err := flags.Parse(args); err != nil {
+		return fmt.Errorf("%w\n%s", err, usage)
+	}
+	if flags.NArg() != 0 {
+		return errors.New(usage)
+	}
+	id, slugFor, err := target(*conv, *slug)
+	if err != nil {
+		return err
+	}
+
+	h, err := harness()
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	c, err := h.Open(id, slugFor)
+	if err != nil {
+		return err
+	}
+	defer closeConv(c, &err)
+
+	// Each Ctrl-C reaches this channel rather than ending the process.
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+
+	fmt.Fprintf(os.Stderr, "conversation %s: each line is sent. Ctrl-C stops a run, Ctrl-D leaves.\n", c.ID())
+	if c.Resumed() {
+		fmt.Fprintln(os.Stderr, "going on with the run that was cut off")
+	}
+	printed := make(chan error, 1)
+	go func() { printed <- printRuns(c) }()
+	lines := readLines(os.Stdin)
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				return leave(h, c, printed)
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if _, err := c.Send(line); err != nil {
+				return err
+			}
+		case <-interrupts:
+			if err := c.Abort(); err != nil {
+				return err
+			}
+		case err := <-printed:
+			return err // the events ended: the deferred Close says why
+		}
+	}
+}
+
+// printRuns prints c's events until they end, with a line saying why each
+// run ended, unless the model answered.
+func printRuns(c *durable.Conv) error {
+	var p printer
+	for ev := range c.Events() {
+		if err := p.print(ev); err != nil {
+			return err
+		}
+		if err := runErr(ev); err != nil {
+			if err := p.line("iona: " + err.Error()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// leave closes c once the user is done, waits until its last event is
+// printed, and says how to go on with a run left unfinished.
+func leave(h *durable.Harness, c *durable.Conv, printed <-chan error) error {
+	if err := c.Close(); err != nil {
+		return err
+	}
+	if err := <-printed; err != nil {
+		return err
+	}
+	conv, err := h.Read(c.ID())
+	if errors.Is(err, durable.ErrNotFound) {
+		return nil // left before the first line: nothing was stored
+	}
+	if err != nil {
+		return err
+	}
+	if last := conv.Runs[len(conv.Runs)-1]; last.StopReason == "" {
+		fmt.Fprintf(os.Stderr, "the run is unfinished; iona chat -c %s goes on with it\n", c.ID())
+	}
+	return nil
+}
+
+// readLines sends each line of r, without its newline, and closes the
+// channel at the end of r.
+func readLines(r io.Reader) <-chan string {
+	lines := make(chan string)
+	go func() {
+		defer close(lines)
+		br := bufio.NewReader(r)
+		for {
+			line, err := br.ReadString('\n')
+			if line = strings.TrimSuffix(line, "\n"); line != "" {
+				lines <- line
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return lines
+}
+
+// target returns the conversation that -c names, or the zero ID for a new
+// one, and the model that -model names, which a new conversation needs.
+func target(conv, slug string) (durable.ID, string, error) {
+	if conv == "" {
+		if slug == "" {
+			slug = defaultModel
+		}
+		return durable.ID{}, slug, nil
+	}
+	id, err := durable.ParseID(conv)
+	return id, slug, err
 }
 
 // resume goes on with a run that a crash or a leave cut off, and prints the
@@ -214,20 +351,28 @@ func follow(ctx context.Context, c *durable.Conv, p *printer) error {
 		if err := p.print(ev); err != nil {
 			return err // closing leaves the run unfinished, to go on with later
 		}
-		switch ev := ev.(type) {
-		case durable.RunAnswered:
-			return nil
-		case durable.RunAborted:
-			return errors.New("answer aborted")
-		case durable.RunFailed:
-			err := errors.New(ev.Failure)
-			if ev.Kind == durable.FailureUsageLimit {
-				return fmt.Errorf("%w\nSee your usage at %s", err, usageURL)
-			}
-			return err
+		switch ev.(type) {
+		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
+			return runErr(ev)
 		}
 	}
 	return c.Close() // the events ended before the run did: Close says why
+}
+
+// runErr returns why a run ended, for an event that ends one without an
+// answer, and nil for any other event.
+func runErr(ev durable.Event) error {
+	switch ev := ev.(type) {
+	case durable.RunAborted:
+		return errors.New("answer aborted")
+	case durable.RunFailed:
+		err := errors.New(ev.Failure)
+		if ev.Kind == durable.FailureUsageLimit {
+			return fmt.Errorf("%w\nSee your usage at %s", err, usageURL)
+		}
+		return err
+	}
+	return nil
 }
 
 // closeConv closes c, and sets *err to Close's error if nothing failed

@@ -223,7 +223,7 @@ func (c *Conv) goOn(r run, resumed bool) error {
 	var end Event
 	var err error
 	if resumed {
-		end, err = c.h.recover(r)
+		end, err = c.h.recover(r, f.emit)
 	} else {
 		err = c.h.reportJoined(r, 0, f.emit)
 	}

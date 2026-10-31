@@ -386,7 +386,7 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, r := cutOff(t, h, "t", tool.Safe, 1)
-	if _, err := h.recover(r); err != nil { // lets the call run again; then the crash
+	if _, err := h.recover(r, quiet().emit); err != nil { // lets the call run again; then the crash
 		t.Fatal(err)
 	}
 	h.Close()
@@ -423,7 +423,7 @@ func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int)
 	}
 	for n := 1; n <= runs; n++ {
 		if n > 1 {
-			if _, err := h.recover(r); err != nil { // the crash before this run
+			if _, err := h.recover(r, quiet().emit); err != nil { // the crash before this run
 				t.Fatal(err)
 			}
 		}
@@ -476,6 +476,9 @@ func TestResumeCutOffCall(t *testing.T) {
 			}
 			if !tt.runs && (!res.IsError || !strings.Contains(res.Text, "before") || !strings.Contains(res.Text, "interrupted")) {
 				t.Errorf("result = %+v, want interrupted with the output from before the crash", res)
+			}
+			if !tt.runs && evs[0] != Event(CallEnded{Result: res}) {
+				t.Errorf("events = %+v; want them to start with the interrupted result", evs)
 			}
 		})
 	}

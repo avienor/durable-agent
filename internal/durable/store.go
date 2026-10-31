@@ -491,8 +491,8 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
 }
 
 // recover settles what a crash or a Close left open in r, in one commit, so
-// that next can go on from it. It returns the event that ends r when it
-// gives up on the run. The caller holds the conversation's lock, so no process
+// that next can go on from it, and gives emit the results it gave cut-off
+// calls. It returns the event that ends r when it gives up on the run. The caller holds the conversation's lock, so no process
 // is running r.
 //
 // A cut-off attempt fails as interrupted and counts toward the attempt
@@ -500,7 +500,7 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
 // only when the tool was replay-safe when the run started and still is now;
 // otherwise it gets an interrupted result with the output stored before the
 // crash. A call cut off maxAttempts times gets an error result instead.
-func (h *Harness) recover(r run) (Event, error) {
+func (h *Harness) recover(r run, emit func(Event) error) (Event, error) {
 	s, err := h.load(r)
 	if err != nil {
 		return nil, err
@@ -529,6 +529,7 @@ func (h *Harness) recover(r run) (Event, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
+	var results []model.ToolResultMessage
 	for _, c := range last.calls {
 		// A call with a run and no result was cut off: in this run, or in
 		// one an earlier recover marked crashed and let run again before
@@ -563,11 +564,21 @@ func (h *Harness) recover(r run) (Event, error) {
 		default:
 			failure = errCallInterrupted
 		}
-		if err := setResult(tx, r, last.n, c.part, tool.Result(c.call, tr.out, failure)); err != nil {
+		res := tool.Result(c.call, tr.out, failure)
+		if err := setResult(tx, r, last.n, c.part, res); err != nil {
+			return nil, err
+		}
+		results = append(results, res)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	for _, res := range results {
+		if err := emit(CallEnded{Result: res}); err != nil {
 			return nil, err
 		}
 	}
-	return nil, tx.Commit()
+	return nil, nil
 }
 
 // load reads r as stored.
