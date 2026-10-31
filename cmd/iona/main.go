@@ -342,8 +342,9 @@ func resume(ctx context.Context, arg string) (err error) {
 // follow prints c's events until the run that input in joined ends, or the
 // first run for the zero InputID, and returns why it ended, unless the model
 // answered. Runs before it are printed too: an input that waited from an
-// earlier process may start one before in joins. Ctrl-C aborts the run
-// going on.
+// earlier process may start one before in joins. When in is dropped instead,
+// follow returns at the end of the run it waited on, with why that run
+// ended. Ctrl-C aborts the run going on.
 func follow(ctx context.Context, c *durable.Conv, p *printer, in durable.InputID) error {
 	stop := context.AfterFunc(ctx, func() {
 		if err := c.Abort(); err != nil {
@@ -351,7 +352,7 @@ func follow(ctx context.Context, c *durable.Conv, p *printer, in durable.InputID
 		}
 	})
 	defer stop()
-	joined := in == durable.InputID{}
+	joined, dropped := in == durable.InputID{}, false
 	for ev := range c.Events() {
 		if err := p.print(ev); err != nil {
 			return err // closing leaves the run unfinished, to go on with later
@@ -360,10 +361,13 @@ func follow(ctx context.Context, c *durable.Conv, p *printer, in durable.InputID
 		case durable.InputJoined:
 			joined = joined || ev.Input == in
 		case durable.InputDropped:
-			if ev.Input == in {
-				return errors.New("question not sent: the run before it ended without an answer")
-			}
+			dropped = dropped || ev.Input == in
 		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
+			if dropped {
+				// The core drops inputs only from a run that ends without an
+				// answer, so runErr is not nil here.
+				return fmt.Errorf("question not sent, the run before it ended without an answer: %w", runErr(ev))
+			}
 			if joined {
 				return runErr(ev)
 			}
