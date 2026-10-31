@@ -163,14 +163,15 @@ func ask(ctx context.Context, args []string) (err error) {
 	fmt.Fprintln(os.Stderr, "conversation", c.ID())
 	var p printer
 	if c.Resumed() {
-		if err := follow(ctx, c, &p); err != nil {
+		if err := follow(ctx, c, &p, durable.InputID{}); err != nil {
 			return err
 		}
 	}
-	if _, err := c.Send(question); err != nil {
+	in, err := c.Send(question)
+	if err != nil {
 		return err
 	}
-	return follow(ctx, c, &p)
+	return follow(ctx, c, &p, in)
 }
 
 // chat keeps a conversation open, a new one or with -c an existing one,
@@ -335,25 +336,37 @@ func resume(ctx context.Context, arg string) (err error) {
 	}
 	fmt.Fprintln(os.Stderr, "conversation", id)
 	var p printer
-	return follow(ctx, c, &p)
+	return follow(ctx, c, &p, durable.InputID{})
 }
 
-// follow prints c's events until its run ends, and returns why it ended,
-// unless the model answered. Ctrl-C aborts the run.
-func follow(ctx context.Context, c *durable.Conv, p *printer) error {
+// follow prints c's events until the run that input in joined ends, or the
+// first run for the zero InputID, and returns why it ended, unless the model
+// answered. Runs before it are printed too: an input that waited from an
+// earlier process may start one before in joins. Ctrl-C aborts the run
+// going on.
+func follow(ctx context.Context, c *durable.Conv, p *printer, in durable.InputID) error {
 	stop := context.AfterFunc(ctx, func() {
 		if err := c.Abort(); err != nil {
 			fmt.Fprintln(os.Stderr, "iona: abort:", err)
 		}
 	})
 	defer stop()
+	joined := in == durable.InputID{}
 	for ev := range c.Events() {
 		if err := p.print(ev); err != nil {
 			return err // closing leaves the run unfinished, to go on with later
 		}
-		switch ev.(type) {
+		switch ev := ev.(type) {
+		case durable.InputJoined:
+			joined = joined || ev.Input == in
+		case durable.InputDropped:
+			if ev.Input == in {
+				return errors.New("question not sent: the run before it ended without an answer")
+			}
 		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
-			return runErr(ev)
+			if joined {
+				return runErr(ev)
+			}
 		}
 	}
 	return c.Close() // the events ended before the run did: Close says why
