@@ -158,7 +158,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return nil, errClosed // the attempt stays open, and the next Open fails it as interrupted
 			}
 			at, _ := h.retryAt(st.nth, msg, err)
-			ended, serr := h.endAttempt(r, st.n, msg, err, at)
+			ended, serr := h.endAttempt(r, st.n, msg, err, at, f.model)
 			if serr != nil {
 				return nil, errors.Join(err, serr)
 			}

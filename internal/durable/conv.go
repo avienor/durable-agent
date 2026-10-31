@@ -232,7 +232,7 @@ func (c *Conv) goOn(r run, resumed bool) error {
 		c.mu.Unlock()
 	}()
 
-	f := &frontend{emit: c.emit, wake: c.wake}
+	f := &frontend{emit: c.emit, wake: c.wake, model: c.model}
 	var end Event
 	var err error
 	if resumed {
@@ -270,7 +270,8 @@ type frontend struct {
 	// its tools or its backoff reports the input at once. A signal missed
 	// only delays the report to the next step, which reads the store.
 	wake   <-chan struct{}
-	queued int64 // the last input reported as queued
+	queued int64  // the last input reported as queued
+	model  string // the slug a run the waiting inputs start asks, as Send's runs do
 }
 
 // reportQueued gives f an InputQueued for each input waiting on r that it

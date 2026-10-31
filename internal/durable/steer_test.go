@@ -186,6 +186,39 @@ func TestSteerWhileAnswering(t *testing.T) {
 	})
 }
 
+// A run that a steer starts after an answer asks the model the conversation
+// was opened with, as a run Send starts after the answer would, even when the
+// run it waited on asked another.
+func TestSteerStartsRunWithOpenedModel(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "P")}, crash: true},
+		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}},
+		{deltas: []model.TextDelta{text(0, "Madrid")}},
+	}}
+	h := open(t, m)
+	useClock(h)
+	id := crashRun(t, h, "Capital of France?")
+
+	c, err := h.Open(id, "gpt-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	takeRun(t, c, func(ev Event) {
+		if ev == (Text{Delta: text(0, "Pa")}) {
+			send(t, c, "And Spain?")
+		}
+	})
+	takeRun(t, c, nil)
+	var got []string
+	for _, req := range m.requests {
+		got = append(got, req.Model)
+	}
+	if want := []string{"gpt-a", "gpt-a", "gpt-b"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("models asked = %v, want %v", got, want)
+	}
+}
+
 // Ctrl-C drops the inputs still waiting: they are reported as dropped before
 // the run's end, kept as not sent, and never reach the model.
 func TestAbortDropsWaitingInputs(t *testing.T) {
@@ -365,7 +398,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 			}
 			if !answers {
 				msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}}
-				if _, err := h.endAttempt(r, 1, msg, nil, time.Time{}); err != nil {
+				if _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a"); err != nil {
 					t.Fatal(err)
 				}
 				if err := h.storeResult(r, 1, 0, tool.Result(call, tool.Output{}, nil)); err != nil {
@@ -382,7 +415,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 			}
 			if answers {
 				answer := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop}
-				if _, err := h.endAttempt(r, 1, answer, nil, time.Time{}); err != nil {
+				if _, err := h.endAttempt(r, 1, answer, nil, time.Time{}, "gpt-a"); err != nil {
 					t.Fatal(err)
 				}
 			} else {

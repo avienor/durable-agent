@@ -135,11 +135,12 @@ func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
 
 // settleInputs settles the inputs still waiting on r, which ends in tx. When
 // r ends with an answer they start the next run, joined before its first
-// turn, so no input is left behind an answer. When it ends without one, or
-// the user stopped it, they are dropped: nothing reaches the model later
-// behind the user's back. The abort mark is read in tx, since Abort may
+// turn, so no input is left behind an answer. That run asks next, the model
+// the conversation is open with, which may not be the one r asked. When r
+// ends without an answer, or the user stopped it, they are dropped: nothing
+// reaches the model later behind the user's back. The abort mark is read in tx, since Abort may
 // commit it after the run's goroutine last read the run.
-func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool) error {
+func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) error {
 	aborting, err := abortRequested(tx, r)
 	if err != nil {
 		return err
@@ -156,11 +157,11 @@ func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool) error {
 	if err != nil || waiting == 0 {
 		return err
 	}
-	next, err := h.startRun(tx, ID{conv}, r.model)
+	successor, err := h.startRun(tx, ID{conv}, next)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE inputs SET run_id = ?, state = 'joined' WHERE run_id = ? AND state = 'waiting'`, next.id, r.id)
+	_, err = tx.Exec(`UPDATE inputs SET run_id = ?, state = 'joined' WHERE run_id = ? AND state = 'waiting'`, successor.id, r.id)
 	return err
 }
 
@@ -256,12 +257,12 @@ func (h *Harness) startTurn(r run, n int) error {
 // and reports whether the run ended with it. With a nonzero retryAt another
 // attempt follows; a message that stopped with tool calls goes on to run
 // them. Otherwise the run ends, and its waiting inputs are settled in the
-// same commit. Calls of a message that did not stop never
-// run, even when another attempt follows, so they get results saying so at
-// once: a run can still end with this attempt, and every call in history
-// needs a result. Only msg's opaque data and calls are stored: its text is
+// same commit; a run they start asks the model next. Calls of a message
+// that did not stop never run, even when another attempt follows, so they
+// get results saying so at once: a run can still end with this attempt, and
+// every call in history needs a result. Only msg's opaque data and calls are stored: its text is
 // already in deltas, and text that never reached deltas was never shown.
-func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time) (ended bool, err error) {
+func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time, next string) (ended bool, err error) {
 	now := h.now().UnixMilli()
 	var why sql.NullString
 	if failure != nil {
@@ -314,7 +315,7 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 		if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, now, msg.StopReason, r.id); err != nil {
 			return false, err
 		}
-		if err := h.settleInputs(tx, r, failure == nil); err != nil {
+		if err := h.settleInputs(tx, r, failure == nil, next); err != nil {
 			return false, err
 		}
 	}
@@ -340,7 +341,7 @@ func (h *Harness) endRun(r run, reason model.StopReason, failure string) error {
 			return err
 		}
 	}
-	if err := h.settleInputs(tx, r, false); err != nil {
+	if err := h.settleInputs(tx, r, false, ""); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -499,7 +500,7 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
 	if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = 'aborted' WHERE id = ?`, now, r.id); err != nil {
 		return nil, err
 	}
-	if err := h.settleInputs(tx, r, false); err != nil {
+	if err := h.settleInputs(tx, r, false, ""); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -532,7 +533,7 @@ func (h *Harness) recover(r run, emit func(Event) error) (Event, error) {
 		_, nth := s.position(i)
 		msg := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
 		at, retry := h.retryAt(nth, msg, errInterrupted)
-		if _, err := h.endAttempt(r, last.n, msg, errInterrupted, at); err != nil {
+		if _, err := h.endAttempt(r, last.n, msg, errInterrupted, at, ""); err != nil {
 			return nil, err
 		}
 		if !retry {
