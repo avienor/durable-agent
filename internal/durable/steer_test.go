@@ -345,3 +345,62 @@ func TestSteerDuringBackoff(t *testing.T) {
 		RunAnswered{},
 	})
 }
+
+// An abort committed after the run's goroutine last read the run still drops
+// the waiting inputs, whether the goroutine goes on to start the next turn or
+// to commit an answer: the input never joins.
+func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
+	call := callTo("c1", "echo", "hi")
+	for _, tt := range []struct {
+		name    string
+		answers bool
+	}{{"next turn", false}, {"answer", true}} {
+		answers := tt.answers
+		t.Run(tt.name, func(t *testing.T) {
+			h := openWith(t, &fakeModel{}, Config{Tools: []tool.Tool{echo}})
+			id := newID()
+			r, _, err := h.accept(id, "Go.", "gpt-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !answers {
+				msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}}
+				if _, err := h.endAttempt(r, 1, msg, nil, time.Time{}); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.storeResult(r, 1, 0, tool.Result(call, tool.Output{}, nil)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, _, err := h.accept(id, "Use pnpm.", "gpt-a"); err != nil {
+				t.Fatal(err)
+			}
+			// The goroutine has read the run and chosen its step. Now Abort
+			// commits its mark, and then the step commits.
+			if err := h.requestAbort(r); err != nil {
+				t.Fatal(err)
+			}
+			if answers {
+				answer := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop}
+				if _, err := h.endAttempt(r, 1, answer, nil, time.Time{}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := h.startTurn(r, 2); err != nil {
+					t.Fatal(err)
+				}
+				if end, err := h.drive(t.Context(), id, r, quiet()); end != (RunAborted{}) || err != nil {
+					t.Fatalf("drive = %+v, %v; want the run aborted", end, err)
+				}
+			}
+
+			conv, err := h.Read(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []model.Message{model.UserText("Use pnpm.")}; len(conv.Runs) != 1 || !reflect.DeepEqual(conv.Runs[0].Dropped, want) {
+				t.Errorf("runs = %+v; want one run, with the steer dropped", conv.Runs)
+			}
+		})
+	}
+}

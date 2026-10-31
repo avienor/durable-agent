@@ -135,16 +135,22 @@ func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
 
 // settleInputs settles the inputs still waiting on r, which ends in tx. When
 // r ends with an answer they start the next run, joined before its first
-// turn, so no input is left behind an answer. When it ends without one they
-// are dropped: nothing reaches the model later behind the user's back.
+// turn, so no input is left behind an answer. When it ends without one, or
+// the user stopped it, they are dropped: nothing reaches the model later
+// behind the user's back. The abort mark is read in tx, since Abort may
+// commit it after the run's goroutine last read the run.
 func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool) error {
-	if !answered {
+	aborting, err := abortRequested(tx, r)
+	if err != nil {
+		return err
+	}
+	if !answered || aborting {
 		_, err := tx.Exec(`UPDATE inputs SET state = 'dropped' WHERE run_id = ? AND state = 'waiting'`, r.id)
 		return err
 	}
 	var waiting int
 	var conv string
-	err := tx.QueryRow(`
+	err = tx.QueryRow(`
 		SELECT (SELECT count(*) FROM inputs WHERE run_id = ?1 AND state = 'waiting'), conversation_id
 		FROM runs WHERE id = ?1`, r.id).Scan(&waiting, &conv)
 	if err != nil || waiting == 0 {
@@ -224,13 +230,18 @@ func (h *Harness) startAttempt(r run, n int) error {
 // startTurn commits the start of attempt n of r, the first of a new turn,
 // with every input waiting on r joined after attempt n-1, whose tool results
 // they follow. An input Send commits at the same moment either joins here or
-// waits for the next turn: the two commits do not overlap.
+// waits for the next turn: the two commits do not overlap. If the user has
+// stopped r since its goroutine last read it, startTurn commits nothing, and
+// the next step finishes the abort, dropping the inputs.
 func (h *Harness) startTurn(r run, n int) error {
 	tx, err := h.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if aborting, err := abortRequested(tx, r); err != nil || aborting {
+		return err
+	}
 	_, err = tx.Exec(`UPDATE inputs SET state = 'joined', after_attempt = ? WHERE run_id = ? AND state = 'waiting'`, n-1, r.id)
 	if err != nil {
 		return err
@@ -333,6 +344,13 @@ func (h *Harness) endRun(r run, reason model.StopReason, failure string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// abortRequested reports whether the user has stopped r.
+func abortRequested(q querier, r run) (bool, error) {
+	var aborting bool
+	err := q.QueryRow(`SELECT abort_requested_ms IS NOT NULL FROM run_control WHERE run_id = ?`, r.id).Scan(&aborting)
+	return aborting, err
 }
 
 // requestAbort commits the mark that the user stopped r. Committing it again
