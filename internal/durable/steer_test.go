@@ -1,0 +1,347 @@
+package durable
+
+import (
+	"context"
+	"errors"
+	"io"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/internal/tool"
+)
+
+// gate returns a tool that runs until release is closed, writing nothing.
+func gate(release <-chan struct{}) tool.Tool {
+	return fakeTool("gate", tool.Unsafe, func(ctx context.Context, _ string, _ io.Writer) error {
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+}
+
+// openConv opens a new conversation that asks gpt-a and sends text.
+func openConv(t *testing.T, h *Harness, text string) *Conv {
+	t.Helper()
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeConv(t, c) })
+	send(t, c, text)
+	return c
+}
+
+func send(t *testing.T, c *Conv, text string) {
+	t.Helper()
+	if _, err := c.Send(text); err != nil {
+		t.Fatalf("Send(%q): %v", text, err)
+	}
+}
+
+func checkEvents(t *testing.T, got, want []Event) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("events:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func checkHistory(t *testing.T, m *fakeModel, i int, want []model.HistoryMessage) {
+	t.Helper()
+	if len(m.requests) <= i || !reflect.DeepEqual(m.requests[i].Messages, want) {
+		t.Errorf("request %d's history:\n got %+v\nwant %+v", i, m.requests[min(i, len(m.requests)-1)].Messages, want)
+	}
+}
+
+// A steer sent during a tool call is reported while the call runs, and joins
+// the run after the call's result: the next request has the result, then the
+// steer.
+func TestSteerDuringCall(t *testing.T) {
+	release := make(chan struct{})
+	call := callTo("c1", "gate", "{}")
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{call}},
+		{deltas: []model.TextDelta{text(0, "Using pnpm.")}},
+	}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{gate(release)}})
+	c := openConv(t, h, "Run the tests.")
+
+	evs := takeRun(t, c, func(ev Event) {
+		switch ev.(type) {
+		case CallStarted:
+			send(t, c, "Use pnpm.")
+		case InputQueued:
+			close(release) // the call ends only once the steer has been reported
+		}
+	})
+	result := tool.Result(call, tool.Output{}, nil)
+	checkEvents(t, evs, []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		CallStarted{Call: call, Execution: 1},
+		InputQueued{Input: InputID{2}, Text: "Use pnpm."},
+		CallEnded{Result: result},
+		InputJoined{InputID{2}},
+		AttemptStarted{Turn: 2, Attempt: 1},
+		Text{Delta: text(0, "Using pnpm.")},
+		RunAnswered{},
+	})
+	checkHistory(t, m, 1, []model.HistoryMessage{
+		model.UserText("Run the tests."),
+		model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}},
+		result,
+		model.UserText("Use pnpm."),
+	})
+
+	conv, err := h.Read(c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Runs) != 1 || len(conv.Runs[0].Turns) != 2 ||
+		!reflect.DeepEqual(conv.Runs[0].Turns[1].Inputs, []model.Message{model.UserText("Use pnpm.")}) {
+		t.Errorf("Read = %+v; want one run whose second turn has the steer", conv.Runs)
+	}
+}
+
+// Two steers sent during one tool round both join at its end, in the order
+// they were sent.
+func TestTwoSteersJoinInOrder(t *testing.T) {
+	release := make(chan struct{})
+	call := callTo("c1", "gate", "{}")
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{call}},
+		{deltas: []model.TextDelta{text(0, "ok")}},
+	}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{gate(release)}})
+	c := openConv(t, h, "Go.")
+
+	queued := 0
+	evs := takeRun(t, c, func(ev Event) {
+		switch ev.(type) {
+		case CallStarted:
+			send(t, c, "First.")
+			send(t, c, "Second.")
+		case InputQueued:
+			if queued++; queued == 2 {
+				close(release)
+			}
+		}
+	})
+	checkEvents(t, evs, []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		CallStarted{Call: call, Execution: 1},
+		InputQueued{Input: InputID{2}, Text: "First."},
+		InputQueued{Input: InputID{3}, Text: "Second."},
+		CallEnded{Result: tool.Result(call, tool.Output{}, nil)},
+		InputJoined{InputID{2}},
+		InputJoined{InputID{3}},
+		AttemptStarted{Turn: 2, Attempt: 1},
+		Text{Delta: text(0, "ok")},
+		RunAnswered{},
+	})
+	history := m.requests[1].Messages
+	if got := history[len(history)-2:]; !reflect.DeepEqual(got, []model.HistoryMessage{model.UserText("First."), model.UserText("Second.")}) {
+		t.Errorf("the second request ends with %+v; want both steers in order", got)
+	}
+}
+
+// A steer sent while the model writes its answer does not cut the answer
+// off: the answer ends the run, and the steer starts the next one.
+func TestSteerWhileAnswering(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}},
+		{deltas: []model.TextDelta{text(0, "Madrid")}},
+	}}
+	h := open(t, m)
+	c := openConv(t, h, "Capital of France?")
+
+	// The run waits to give the second delta until the first one's
+	// callback has returned, so the steer is committed before the answer.
+	first := takeRun(t, c, func(ev Event) {
+		if ev == (Text{Delta: text(0, "Pa")}) {
+			send(t, c, "And Spain?")
+		}
+	})
+	second := takeRun(t, c, nil)
+	checkEvents(t, append(first, second...), []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Pa")},
+		Text{Delta: text(0, "ris")},
+		RunAnswered{},
+		InputJoined{InputID{2}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Madrid")},
+		RunAnswered{},
+	})
+	checkHistory(t, m, 1, []model.HistoryMessage{
+		model.UserText("Capital of France?"),
+		model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{model.Text{Text: "Paris"}}},
+		model.UserText("And Spain?"),
+	})
+}
+
+// Ctrl-C drops the inputs still waiting: they are reported as dropped before
+// the run's end, kept as not sent, and never reach the model.
+func TestAbortDropsWaitingInputs(t *testing.T) {
+	call := callTo("c1", "gate", "{}")
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{call}},
+		{deltas: []model.TextDelta{text(0, "ok")}},
+	}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{gate(nil)}})
+	c := openConv(t, h, "Go.")
+
+	evs := takeRun(t, c, func(ev Event) {
+		switch ev.(type) {
+		case CallStarted:
+			send(t, c, "Use pnpm.")
+		case InputQueued:
+			if err := c.Abort(); err != nil {
+				t.Errorf("Abort: %v", err)
+			}
+		}
+	})
+	checkEvents(t, evs[len(evs)-3:], []Event{
+		CallEnded{Result: tool.Result(call, tool.Output{}, errCallAborted)},
+		InputDropped{InputID{2}},
+		RunAborted{},
+	})
+
+	send(t, c, "Again.")
+	takeRun(t, c, nil)
+	history := m.requests[1].Messages
+	if last := history[len(history)-1]; !reflect.DeepEqual(last, model.UserText("Again.")) || len(history) != 4 {
+		t.Errorf("the next run's history = %+v; want the aborted run, then only the new input", history)
+	}
+	conv, err := h.Read(c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []model.Message{model.UserText("Use pnpm.")}; !reflect.DeepEqual(conv.Runs[0].Dropped, want) {
+		t.Errorf("the aborted run's dropped inputs = %+v, want %+v", conv.Runs[0].Dropped, want)
+	}
+}
+
+// A run that fails drops the inputs still waiting, as Ctrl-C does.
+func TestFailureDropsWaitingInputs(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "r")}, reason: model.StopError, err: errors.New("bad request")},
+	}}
+	h := open(t, m)
+	c := openConv(t, h, "Capital of France?")
+
+	evs := takeRun(t, c, func(ev Event) {
+		if ev == (Text{Delta: text(0, "Pa")}) {
+			send(t, c, "And Spain?")
+		}
+	})
+	checkEvents(t, evs[len(evs)-2:], []Event{
+		InputDropped{InputID{2}},
+		RunFailed{Failure: "bad request", Kind: FailureOther},
+	})
+	conv, err := h.Read(c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Runs) != 1 || len(conv.Runs[0].Dropped) != 1 {
+		t.Errorf("Read = %+v; want one run with the steer dropped", conv.Runs)
+	}
+}
+
+// Send returns once its input is committed, even while the run waits for
+// the frontend to take an event. The inputs it stored meanwhile are reported
+// when the frontend reads again.
+func TestSendWhileRunWaitsForFrontend(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Paris")}},
+		{deltas: []model.TextDelta{text(0, "Madrid, Rome")}},
+	}}
+	h := open(t, m)
+	c := openConv(t, h, "Capital of France?")
+
+	// Nothing reads Events yet: the run waits to give InputJoined.
+	sent := make(chan error)
+	go func() {
+		for _, s := range []string{"And Spain?", "And Italy?"} {
+			if _, err := c.Send(s); err != nil {
+				sent <- err
+				return
+			}
+		}
+		sent <- nil
+	}()
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send waited for the frontend")
+	}
+
+	evs := append(takeRun(t, c, nil), takeRun(t, c, nil)...)
+	checkEvents(t, evs, []Event{
+		InputJoined{InputID{1}},
+		InputQueued{Input: InputID{2}, Text: "And Spain?"},
+		InputQueued{Input: InputID{3}, Text: "And Italy?"},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Paris")},
+		RunAnswered{},
+		InputJoined{InputID{2}},
+		InputJoined{InputID{3}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Madrid, Rome")},
+		RunAnswered{},
+	})
+}
+
+// A steer sent during the backoff before a retry is reported during the
+// wait. The retry answers, so the steer starts the next run at once, though
+// the wait took its wake-up.
+func TestSteerDuringBackoff(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{reason: model.StopError, err: errBroken},
+		{deltas: []model.TextDelta{text(0, "Paris")}},
+		{deltas: []model.TextDelta{text(0, "Madrid")}},
+	}}
+	h := open(t, m)
+	// The backoff lasts an hour, unless the steer wakes it: then it is over.
+	sleeping := make(chan struct{})
+	woken := false
+	h.sleep = func(ctx context.Context, _ time.Duration, wake <-chan struct{}) (bool, error) {
+		if woken {
+			return false, nil
+		}
+		close(sleeping)
+		woke, err := sleep(ctx, time.Hour, wake)
+		woken = woke
+		return woke, err
+	}
+	c := openConv(t, h, "Capital of France?")
+
+	first := takeRun(t, c, func(ev Event) {
+		if ev == (AttemptStarted{Turn: 1, Attempt: 1}) {
+			<-sleeping
+			send(t, c, "And Spain?")
+		}
+	})
+	second := takeRun(t, c, nil)
+	checkEvents(t, append(first, second...), []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		InputQueued{Input: InputID{2}, Text: "And Spain?"},
+		AttemptStarted{Turn: 1, Attempt: 2},
+		Text{Delta: text(0, "Paris")},
+		RunAnswered{},
+		InputJoined{InputID{2}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Madrid")},
+		RunAnswered{},
+	})
+}

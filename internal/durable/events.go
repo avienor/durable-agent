@@ -30,8 +30,17 @@ type (
 	CallOutput struct{ CallID, Text string }
 	// CallEnded is a call's result, as the model reads it.
 	CallEnded struct{ Result model.ToolResultMessage }
+	// InputQueued reports an input that waits on the run going on. It
+	// holds the text, which a frontend that did not send it lacks.
+	InputQueued struct {
+		Input InputID
+		Text  string
+	}
 	// InputJoined reports that an input became part of a run's history.
 	InputJoined struct{ Input InputID }
+	// InputDropped reports an input that was never sent: the run ended
+	// without an answer before it joined.
+	InputDropped struct{ Input InputID }
 	// RunAnswered reports that the model finished an answer, which ends the
 	// run.
 	RunAnswered struct{}
@@ -49,7 +58,9 @@ func (Text) isEvent()           {}
 func (CallStarted) isEvent()    {}
 func (CallOutput) isEvent()     {}
 func (CallEnded) isEvent()      {}
+func (InputQueued) isEvent()    {}
 func (InputJoined) isEvent()    {}
+func (InputDropped) isEvent()   {}
 func (RunAnswered) isEvent()    {}
 func (RunFailed) isEvent()      {}
 func (RunAborted) isEvent()     {}

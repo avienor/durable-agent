@@ -70,7 +70,7 @@ type Harness struct {
 
 	// The clock, which tests replace.
 	now   func() time.Time
-	sleep func(context.Context, time.Duration) error
+	sleep func(ctx context.Context, d time.Duration, wake <-chan struct{}) (woke bool, err error)
 }
 
 // Open opens the database in dir, creating both on first use, and asks m for

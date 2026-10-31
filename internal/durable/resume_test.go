@@ -59,12 +59,12 @@ func TestResumeWaitsOnlyWhatIsLeft(t *testing.T) {
 	h := open(t, m)
 	c := useClock(h)
 	record, dying := h.sleep, true
-	h.sleep = func(ctx context.Context, d time.Duration) error {
+	h.sleep = func(ctx context.Context, d time.Duration, wake <-chan struct{}) (bool, error) {
 		if dying {
 			c.t = c.t.Add(300 * time.Millisecond)
 			panic("crash during the backoff")
 		}
-		return record(ctx, d)
+		return record(ctx, d, wake)
 	}
 	id := crashRun(t, h, "Capital of France?")
 
@@ -88,7 +88,7 @@ func TestAbortAfterBackoff(t *testing.T) {
 	}}
 	h := open(t, m)
 	c := useClock(h)
-	h.sleep = func(context.Context, time.Duration) error {
+	h.sleep = func(context.Context, time.Duration, <-chan struct{}) (bool, error) {
 		c.t = c.t.Add(time.Hour)
 		panic("crash during the backoff")
 	}
@@ -99,7 +99,7 @@ func TestAbortAfterBackoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if end, err := h.drive(aborted(t), id, r, ignore); end != (RunAborted{}) || err != nil {
+	if end, err := h.drive(aborted(t), id, r, quiet()); end != (RunAborted{}) || err != nil {
 		t.Fatalf("drive = %+v, %v; want the run aborted", end, err)
 	}
 	if len(m.requests) != 1 {

@@ -47,21 +47,20 @@ func retryable(err error) bool {
 	}
 }
 
-// wait returns at the time until, or with ctx's error if ctx is done first.
-func (h *Harness) wait(ctx context.Context, until time.Time) error {
-	return h.sleep(ctx, until.Sub(h.now()))
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
+// sleep returns after d, early with woke when wake fires, or with ctx's
+// error if ctx is done first.
+func sleep(ctx context.Context, d time.Duration, wake <-chan struct{}) (woke bool, err error) {
 	if d <= 0 {
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-t.C:
-		return nil
+		return false, nil
+	case <-wake:
+		return true, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	}
 }

@@ -319,8 +319,9 @@ func indent(s, prefix string) string {
 // failed attempt's text; the "retrying" line on stderr marks where it
 // stopped.
 type printer struct {
-	open  io.Writer       // the stream whose last line has not ended; nil if none
-	shown map[string]bool // calls whose output was printed
+	open    io.Writer                  // the stream whose last line has not ended; nil if none
+	shown   map[string]bool            // calls whose output was printed
+	waiting map[durable.InputID]string // inputs reported as queued, by text
 }
 
 func (p *printer) print(ev durable.Event) error {
@@ -364,10 +365,35 @@ func (p *printer) print(ev durable.Event) error {
 			_, err := fmt.Fprintln(os.Stderr, indent(r.Text, "  "))
 			return err
 		}
+	case durable.InputQueued:
+		if p.waiting == nil {
+			p.waiting = map[durable.InputID]string{}
+		}
+		p.waiting[ev.Input] = ev.Text
+		return p.line("waiting: " + ev.Text)
+	case durable.InputJoined:
+		if text, ok := p.waiting[ev.Input]; ok {
+			delete(p.waiting, ev.Input)
+			return p.line("sent: " + text)
+		}
+	case durable.InputDropped:
+		text, ok := p.waiting[ev.Input]
+		delete(p.waiting, ev.Input)
+		if !ok {
+			text = "(an input)"
+		}
+		return p.line("not sent: " + text)
 	case durable.RunAnswered, durable.RunFailed, durable.RunAborted:
 		p.endLine()
 	}
 	return nil
+}
+
+// line prints a line of its own on stderr.
+func (p *printer) line(text string) error {
+	p.endLine()
+	_, err := fmt.Fprintln(os.Stderr, text)
+	return err
 }
 
 // write prints text to w, keeping track of whether it ended its line.

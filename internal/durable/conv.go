@@ -108,8 +108,12 @@ func (c *Conv) Resumed() bool { return c.resumed }
 func (c *Conv) Events() <-chan Event { return c.events }
 
 // Send stores text as the user's next input and returns once it is
-// committed, without waiting for the run it starts. The run's events follow,
-// starting with InputJoined. Send fails while a run goes on.
+// committed, without waiting for any run. With no run going on, the input
+// starts one, and InputJoined is its first event. During a run, the input
+// waits: InputQueued reports it, and it joins the run after the current tool
+// round, or starts the next run if this one answers first. If the run ends
+// without an answer before the input joins, InputDropped reports that it was
+// never sent.
 func (c *Conv) Send(text string) (InputID, error) {
 	if text == "" {
 		return InputID{}, errors.New("an input needs text")
@@ -181,11 +185,8 @@ func (c *Conv) work(resume run) error {
 		}
 	}
 	for {
-		select {
-		case <-c.wake:
-		case <-c.ctx.Done():
-			return errClosed
-		}
+		// An answer can start the next run itself, with the inputs that
+		// waited on it, so the store is read before waiting for a Send.
 		r, found, err := c.h.openRun(c.id)
 		if err != nil {
 			return err
@@ -194,6 +195,12 @@ func (c *Conv) work(resume run) error {
 			if err := c.goOn(r, false); err != nil {
 				return err
 			}
+			continue
+		}
+		select {
+		case <-c.wake:
+		case <-c.ctx.Done():
+			return errClosed
 		}
 	}
 }
@@ -212,36 +219,24 @@ func (c *Conv) goOn(r run, resumed bool) error {
 		c.mu.Unlock()
 	}()
 
+	f := &frontend{emit: c.emit, wake: c.wake}
 	var end Event
 	var err error
 	if resumed {
 		end, err = c.h.recover(r)
 	} else {
-		err = c.joined(r)
+		err = c.h.reportJoined(r, 0, f.emit)
 	}
 	if err == nil && end == nil {
-		end, err = c.h.drive(ctx, c.id, r, c.emit)
+		end, err = c.h.drive(ctx, c.id, r, f)
+	}
+	if err == nil {
+		err = c.h.reportDropped(r, f.emit)
 	}
 	if err != nil {
 		return err
 	}
 	return c.emit(end)
-}
-
-// joined reports the inputs that joined r before its first turn.
-func (c *Conv) joined(r run) error {
-	ins, err := c.h.inputs(r.id)
-	if err != nil {
-		return err
-	}
-	for _, in := range ins {
-		if in.state == inputJoined && in.after == 0 {
-			if err := c.emit(InputJoined{Input: InputID{in.id}}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // emit gives ev to the frontend, and waits until it takes it or the
@@ -253,4 +248,65 @@ func (c *Conv) emit(ev Event) error {
 	case <-c.ctx.Done():
 		return errClosed
 	}
+}
+
+// frontend is how a run reaches the frontend that has its conversation open.
+type frontend struct {
+	emit func(Event) error
+	// wake fires when Send has stored an input, so that a run waiting on
+	// its tools or its backoff reports the input at once. A signal missed
+	// only delays the report to the next step, which reads the store.
+	wake   <-chan struct{}
+	queued int64 // the last input reported as queued
+}
+
+// reportQueued gives f an InputQueued for each input waiting on r that it
+// has not been given one for.
+func (h *Harness) reportQueued(r run, f *frontend) error {
+	return h.reportInputs(r, f.emit, func(in input) Event {
+		if in.state != inputWaiting || in.id <= f.queued {
+			return nil
+		}
+		f.queued = in.id
+		return InputQueued{Input: InputID{in.id}, Text: in.text}
+	})
+}
+
+// reportJoined gives emit an InputJoined for each input of r that joined
+// after attempt n, or before the first turn when n is 0.
+func (h *Harness) reportJoined(r run, n int, emit func(Event) error) error {
+	return h.reportInputs(r, emit, func(in input) Event {
+		if in.state != inputJoined || in.after != n {
+			return nil
+		}
+		return InputJoined{Input: InputID{in.id}}
+	})
+}
+
+// reportDropped gives emit an InputDropped for each input of r, which has
+// ended, that was dropped.
+func (h *Harness) reportDropped(r run, emit func(Event) error) error {
+	return h.reportInputs(r, emit, func(in input) Event {
+		if in.state != inputDropped {
+			return nil
+		}
+		return InputDropped{Input: InputID{in.id}}
+	})
+}
+
+// reportInputs gives emit the event that event returns for each input of r,
+// in the order they were sent, skipping those it returns nil for.
+func (h *Harness) reportInputs(r run, emit func(Event) error, event func(input) Event) error {
+	ins, err := h.inputs(r.id)
+	if err != nil {
+		return err
+	}
+	for _, in := range ins {
+		if ev := event(in); ev != nil {
+			if err := emit(ev); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

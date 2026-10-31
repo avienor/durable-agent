@@ -132,7 +132,7 @@ func TestAbortedDuringBackoff(t *testing.T) {
 	}}
 	h := open(t, m)
 	useClock(h)
-	h.sleep = func(context.Context, time.Duration) error { return context.Canceled }
+	h.sleep = func(context.Context, time.Duration, <-chan struct{}) (bool, error) { return false, context.Canceled }
 
 	id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 	if end(evs) != (RunAborted{}) {
@@ -157,7 +157,7 @@ func TestAbortedDuringBackoffAfterACall(t *testing.T) {
 	}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
 	useClock(h)
-	h.sleep = func(context.Context, time.Duration) error { return context.Canceled }
+	h.sleep = func(context.Context, time.Duration, <-chan struct{}) (bool, error) { return false, context.Canceled }
 
 	id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 	if end(evs) != (RunAborted{}) {

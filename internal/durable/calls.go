@@ -57,7 +57,8 @@ func (w eventWriter) Write(p []byte) (int, error) {
 // mark, and the next Open finishes the stopping. When the conversation is
 // closed, the calls are stopped and nothing more is committed, so the next
 // Open finds them cut off, as after a crash.
-func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, emit func(Event) error) (Event, error) {
+func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, f *frontend) (Event, error) {
+	emit := f.emit
 	dir, err := h.workdir(id)
 	if err != nil {
 		return nil, err
@@ -119,7 +120,7 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, em
 	tick := time.NewTicker(outputEvery)
 	defer tick.Stop()
 	cancelled := ctx.Done()
-	var stopped, storeErr error // why the calls were stopped; a commit that failed
+	var stopped, storeErr error // why the calls were stopped; a read or commit that failed
 	stop := func(why error) {
 		if stopped != nil || storeErr != nil {
 			return
@@ -179,6 +180,13 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, em
 				if err := showOutput(emit, j); err != nil {
 					stop(err)
 				}
+			}
+		case <-f.wake:
+			if frozen() {
+				continue
+			}
+			if err := h.reportQueued(r, f); err != nil {
+				fail(err)
 			}
 		case <-cancelled:
 			stop(context.Cause(ctx))

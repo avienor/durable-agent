@@ -106,10 +106,10 @@ type clock struct {
 func useClock(h *Harness) *clock {
 	c := &clock{t: time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)}
 	h.now = func() time.Time { return c.t }
-	h.sleep = func(ctx context.Context, d time.Duration) error {
+	h.sleep = func(_ context.Context, d time.Duration, _ <-chan struct{}) (bool, error) {
 		c.slept = append(c.slept, d)
 		c.t = c.t.Add(d)
-		return nil
+		return false, nil
 	}
 	return c
 }
@@ -197,7 +197,7 @@ func crashRun(t *testing.T, h *Harness, text string) ID {
 	if err != nil {
 		t.Fatal(err)
 	}
-	crash(t, func() { h.drive(t.Context(), id, r, ignore) })
+	crash(t, func() { h.drive(t.Context(), id, r, quiet()) })
 	return id
 }
 
@@ -211,12 +211,15 @@ func crashResume(t *testing.T, h *Harness, id ID) {
 	}
 	crash(t, func() {
 		if end, err := h.recover(r); end == nil && err == nil {
-			h.drive(t.Context(), id, r, ignore)
+			h.drive(t.Context(), id, r, quiet())
 		}
 	})
 }
 
-func ignore(Event) error { return nil }
+// quiet is a frontend that ignores every event and is never woken.
+func quiet() *frontend {
+	return &frontend{emit: func(Event) error { return nil }}
+}
 
 // aborted returns a context cancelled as Abort cancels a run's work.
 func aborted(t *testing.T) context.Context {

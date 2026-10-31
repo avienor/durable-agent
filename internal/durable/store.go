@@ -27,6 +27,7 @@ type run struct {
 type inputState string
 
 const (
+	inputWaiting inputState = "waiting"
 	inputJoined  inputState = "joined"
 	inputDropped inputState = "dropped"
 )
@@ -72,54 +73,89 @@ func exists(q querier, id ID) error {
 	return err
 }
 
-// accept stores text as the input that starts a new run of conversation id,
-// which asks the model slug, with the run's first attempt started, in one
-// commit. It stores the conversation too if it is new. The conversation must
-// have no unfinished run.
+// accept stores text as the user's next input to conversation id, in one
+// commit, and returns the run it belongs to. While a run is unfinished, the
+// input waits on it. Otherwise it starts a new run, which asks the model
+// slug, joined before the run's first turn. accept stores the conversation
+// too if it is new.
 func (h *Harness) accept(id ID, text, slug string) (run, InputID, error) {
-	now := h.now().UnixMilli()
 	tx, err := h.db.Begin()
 	if err != nil {
 		return run{}, InputID{}, err
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?) ON CONFLICT DO NOTHING`, id.s, now); err != nil {
-		return run{}, InputID{}, err
-	}
-	var open int
-	if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).Scan(&open); err != nil {
-		return run{}, InputID{}, err
-	}
-	if open != 0 {
-		return run{}, InputID{}, fmt.Errorf("conversation %s has a run going on", id)
-	}
-	if err := h.adoptDir(tx, id); err != nil {
-		return run{}, InputID{}, err
-	}
-
-	r := run{model: slug}
-	err = tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
+	_, err = tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?) ON CONFLICT DO NOTHING`, id.s, h.now().UnixMilli())
 	if err != nil {
 		return run{}, InputID{}, err
+	}
+	r, found, err := openRun(tx, id)
+	if err != nil {
+		return run{}, InputID{}, err
+	}
+	state := inputWaiting
+	if !found {
+		if err := h.adoptDir(tx, id); err != nil {
+			return run{}, InputID{}, err
+		}
+		if r, err = h.startRun(tx, id, slug); err != nil {
+			return run{}, InputID{}, err
+		}
+		state = inputJoined
+	}
+	var in InputID
+	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state) VALUES (?, ?, ?) RETURNING id`, r.id, text, state).Scan(&in.n)
+	if err != nil {
+		return run{}, InputID{}, err
+	}
+	return r, in, tx.Commit()
+}
+
+// startRun stores a new run of conversation id, which asks the model slug,
+// with its first attempt started.
+func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
+	r := run{model: slug}
+	err := tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
+	if err != nil {
+		return run{}, err
 	}
 	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, model) VALUES (?, ?, ?) RETURNING id`,
 		id.s, r.ordinal, r.model).Scan(&r.id)
 	if err != nil {
-		return run{}, InputID{}, err
-	}
-	var in InputID
-	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state) VALUES (?, ?, ?) RETURNING id`, r.id, text, inputJoined).Scan(&in.n)
-	if err != nil {
-		return run{}, InputID{}, err
+		return run{}, err
 	}
 	if _, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) VALUES (?, ?)`, r.id, h.cfg.MaxTurns); err != nil {
-		return run{}, InputID{}, err
+		return run{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, 1, ?)`, r.id, now); err != nil {
-		return run{}, InputID{}, err
+	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, 1, ?)`, r.id, h.now().UnixMilli()); err != nil {
+		return run{}, err
 	}
-	return r, in, tx.Commit()
+	return r, nil
+}
+
+// settleInputs settles the inputs still waiting on r, which ends in tx. When
+// r ends with an answer they start the next run, joined before its first
+// turn, so no input is left behind an answer. When it ends without one they
+// are dropped: nothing reaches the model later behind the user's back.
+func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool) error {
+	if !answered {
+		_, err := tx.Exec(`UPDATE inputs SET state = 'dropped' WHERE run_id = ? AND state = 'waiting'`, r.id)
+		return err
+	}
+	var waiting int
+	var conv string
+	err := tx.QueryRow(`
+		SELECT (SELECT count(*) FROM inputs WHERE run_id = ?1 AND state = 'waiting'), conversation_id
+		FROM runs WHERE id = ?1`, r.id).Scan(&waiting, &conv)
+	if err != nil || waiting == 0 {
+		return err
+	}
+	next, err := h.startRun(tx, ID{conv}, r.model)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE inputs SET run_id = ?, state = 'joined' WHERE run_id = ? AND state = 'waiting'`, next.id, r.id)
+	return err
 }
 
 // lastModel returns the model the conversation's last run asked.
@@ -154,8 +190,12 @@ func (h *Harness) workdir(id ID) (string, error) {
 
 // openRun returns the conversation's unfinished run, or false if every run
 // has ended.
-func (h *Harness) openRun(id ID) (r run, found bool, err error) {
-	err = h.db.QueryRow(`SELECT id, ordinal, model FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).
+func (h *Harness) openRun(id ID) (run, bool, error) {
+	return openRun(h.db, id)
+}
+
+func openRun(q querier, id ID) (r run, found bool, err error) {
+	err = q.QueryRow(`SELECT id, ordinal, model FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).
 		Scan(&r.id, &r.ordinal, &r.model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run{}, false, nil
@@ -174,16 +214,38 @@ func (h *Harness) appendDelta(r run, n, seq int, d model.TextDelta) error {
 	return nil
 }
 
-// startAttempt commits the start of attempt n of r.
+// startAttempt commits the start of attempt n of r, a retry in the same
+// turn.
 func (h *Harness) startAttempt(r run, n int) error {
 	_, err := h.db.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli())
 	return err
 }
 
+// startTurn commits the start of attempt n of r, the first of a new turn,
+// with every input waiting on r joined after attempt n-1, whose tool results
+// they follow. An input Send commits at the same moment either joins here or
+// waits for the next turn: the two commits do not overlap.
+func (h *Harness) startTurn(r run, n int) error {
+	tx, err := h.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec(`UPDATE inputs SET state = 'joined', after_attempt = ? WHERE run_id = ? AND state = 'waiting'`, n-1, r.id)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // endAttempt records how attempt n ended in one commit, with its tool calls,
 // and reports whether the run ended with it. With a nonzero retryAt another
 // attempt follows; a message that stopped with tool calls goes on to run
-// them. Otherwise the run ends. Calls of a message that did not stop never
+// them. Otherwise the run ends, and its waiting inputs are settled in the
+// same commit. Calls of a message that did not stop never
 // run, even when another attempt follows, so they get results saying so at
 // once: a run can still end with this attempt, and every call in history
 // needs a result. Only msg's opaque data and calls are stored: its text is
@@ -241,6 +303,9 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 		if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, now, msg.StopReason, r.id); err != nil {
 			return false, err
 		}
+		if err := h.settleInputs(tx, r, failure == nil); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("store the end of the answer: %w", err)
@@ -249,7 +314,7 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 }
 
 // endRun ends r between attempts or after its tool calls, with failure as
-// the reason when no attempt gives one.
+// the reason when no attempt gives one. Its waiting inputs are dropped.
 func (h *Harness) endRun(r run, reason model.StopReason, failure string) error {
 	tx, err := h.db.Begin()
 	if err != nil {
@@ -263,6 +328,9 @@ func (h *Harness) endRun(r run, reason model.StopReason, failure string) error {
 		if _, err := tx.Exec(`UPDATE run_control SET failure = ? WHERE run_id = ?`, failure, r.id); err != nil {
 			return err
 		}
+	}
+	if err := h.settleInputs(tx, r, false); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -371,8 +439,8 @@ func setResult(q querier, r run, attempt, part int, res model.ToolResultMessage)
 
 // finishAbort ends r, which the user stopped, in one commit: each call of
 // its last attempt without a result gets an aborted result holding the
-// output stored for it, and the run ends as aborted. It returns those
-// results.
+// output stored for it, the run ends as aborted, and its waiting inputs are
+// dropped. It returns those results.
 func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
 	s, err := h.load(r)
 	if err != nil {
@@ -411,6 +479,9 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
 		results = append(results, res)
 	}
 	if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = 'aborted' WHERE id = ?`, now, r.id); err != nil {
+		return nil, err
+	}
+	if err := h.settleInputs(tx, r, false); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
