@@ -522,3 +522,58 @@ func TestResumeFinishesAnAbortCutOffByACrash(t *testing.T) {
 		t.Errorf("run = %+v, want it aborted with an aborted result", run)
 	}
 }
+
+// Abort stops a running call even while the frontend takes no events and
+// the run waits to give it the call's output.
+func TestAbortWhileFrontendLags(t *testing.T) {
+	stopped := make(chan struct{})
+	ready := fakeTool("ready", tool.Unsafe, func(ctx context.Context, _ string, out io.Writer) error {
+		io.WriteString(out, "ready\n")
+		<-ctx.Done()
+		close(stopped)
+		return ctx.Err()
+	})
+	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "ready", "{}")}}}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{ready}})
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	if _, err := c.Send("Go."); err != nil {
+		t.Fatal(err)
+	}
+	for ev := range c.Events() {
+		if _, ok := ev.(CallStarted); ok {
+			break
+		}
+	}
+	// Once the output is committed, the run waits to give it to the frontend.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		var out string
+		h.db.QueryRow(`SELECT output FROM tool_runs`).Scan(&out)
+		if out == "ready\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the call's output was not committed")
+		}
+	}
+	if err := c.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the call ran on after Abort")
+	}
+	evs := takeRun(t, c, nil)
+	if end(evs) != (RunAborted{}) {
+		t.Errorf("run ended with %+v, want it aborted", end(evs))
+	}
+	// The call ended because of the abort, so its result says so.
+	i := slices.IndexFunc(evs, func(ev Event) bool { _, ok := ev.(CallEnded); return ok })
+	if i < 0 || !strings.Contains(evs[i].(CallEnded).Result.Text, errCallAborted.Error()) {
+		t.Errorf("events %+v; want the call's result aborted", evs)
+	}
+}

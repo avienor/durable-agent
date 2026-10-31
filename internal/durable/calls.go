@@ -104,9 +104,10 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, f 
 		return h.abort(r, emit)
 	}
 
-	// The calls run under their own context, so that an abort reaches them
-	// only after the abort mark is committed.
-	toolCtx, cancelTools := context.WithCancel(context.WithoutCancel(ctx))
+	// The calls stop as soon as ctx is cancelled, even while this goroutine
+	// waits for the frontend to take an event. Abort cancels ctx only after
+	// the abort mark is committed, and Close commits nothing.
+	toolCtx, cancelTools := context.WithCancel(ctx)
 	defer cancelTools()
 	events := make(chan event)
 	env := tool.Env{Dir: dir}
@@ -151,6 +152,9 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, f 
 				continue
 			}
 			running--
+			if stopped == nil && ctx.Err() != nil {
+				stop(context.Cause(ctx)) // the call may have ended because of it
+			}
 			if frozen() || (stopped != nil && errors.Is(ev.err, context.Canceled)) {
 				continue // stopped mid-call: finishAbort or the next Open decides on it
 			}
