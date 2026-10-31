@@ -40,6 +40,11 @@ type Conv struct {
 	err    error                   // why it stopped, if not for Close; read after done
 	once   sync.Once               // releases the lock
 
+	// admit lets Close wait for the Sends and Aborts in flight, so that
+	// none commits after the lock is released.
+	admit   sync.RWMutex
+	closing bool // set by Close; Send and Abort then fail
+
 	mu      sync.Mutex
 	running int64                   // the run the goroutine is driving; 0 between runs
 	stopRun context.CancelCauseFunc // cancels running's work
@@ -118,7 +123,9 @@ func (c *Conv) Send(text string) (InputID, error) {
 	if text == "" {
 		return InputID{}, errors.New("an input needs text")
 	}
-	if c.ctx.Err() != nil {
+	c.admit.RLock()
+	defer c.admit.RUnlock()
+	if c.closing {
 		return InputID{}, errClosed
 	}
 	_, in, err := c.h.accept(c.id, text, c.model)
@@ -138,7 +145,9 @@ func (c *Conv) Send(text string) (InputID, error) {
 // as aborted, and a run that has not started its work yet ends at its
 // start. With no run going on, Abort does nothing.
 func (c *Conv) Abort() error {
-	if c.ctx.Err() != nil {
+	c.admit.RLock()
+	defer c.admit.RUnlock()
+	if c.closing {
 		return errClosed
 	}
 	r, found, err := c.h.openRun(c.id)
@@ -159,9 +168,13 @@ func (c *Conv) Abort() error {
 // Close stops the conversation's work without ending its run: a run going
 // on stays unfinished, as after a crash, and goes on the next time the
 // conversation is opened. Close waits until the work has stopped and Events
-// is closed, then releases the lock. It returns the failure that stopped the
-// work earlier, if one did.
+// is closed, then releases the lock. A Send or Abort that started before
+// Close finishes first, and one that starts after it fails. Close returns
+// the failure that stopped the work earlier, if one did.
 func (c *Conv) Close() error {
+	c.admit.Lock()
+	c.closing = true
+	c.admit.Unlock()
 	c.cancel(errClosed)
 	<-c.done
 	c.once.Do(c.unlock)

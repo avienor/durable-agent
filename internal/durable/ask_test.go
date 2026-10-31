@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avienor/iona/internal/model"
 )
@@ -178,5 +179,51 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	conv, _ = h.Read(c.ID())
 	if cut := conv.Runs[0].Turns[0].Attempts[0]; !strings.HasPrefix(cut.Failure, "interrupted") {
 		t.Errorf("cut-off attempt = %+v, want it failed as interrupted", cut)
+	}
+}
+
+// Close waits for a Send in flight, so its input is committed while the
+// conversation's lock is still held, and a Send after Close fails.
+func TestCloseWaitsForSend(t *testing.T) {
+	h := open(t, &fakeModel{})
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Send's commit reads the clock first: hold it there.
+	committing, release := make(chan struct{}), make(chan struct{})
+	now := h.now
+	h.now = func() time.Time {
+		select {
+		case <-committing:
+		default:
+			close(committing)
+			<-release
+		}
+		return now()
+	}
+	sent := make(chan error)
+	go func() {
+		_, err := c.Send("Capital of France?")
+		sent <- err
+	}()
+	<-committing
+
+	closed := make(chan error)
+	go func() { closed <- c.Close() }()
+	select {
+	case <-closed:
+		t.Fatal("Close returned while a Send was committing")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-sent; err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := c.Send("Again?"); !errors.Is(err, errClosed) {
+		t.Errorf("Send after Close = %v, want %v", err, errClosed)
 	}
 }
