@@ -68,16 +68,7 @@ func callAndHang(dir, name string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	h.Ask(context.Background(), Question{Text: "Go.", Model: "gpt-a"}, Output{
-		Begin: func(id ID, _ int) error {
-			_, err := fmt.Println(id)
-			return err
-		},
-		Output: func(_, text string) error {
-			_, err := io.WriteString(os.Stdout, text)
-			return err
-		},
-	})
+	printEvents(h, "Go.")
 	os.Exit(3) // unreachable: the call never returns
 }
 
@@ -87,17 +78,31 @@ func askAndHang(dir string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	h.Ask(context.Background(), Question{Text: "Count to three.", Model: "gpt-a"}, Output{
-		Begin: func(id ID, _ int) error {
-			_, err := fmt.Println(id)
-			return err
-		},
-		Text: func(d model.TextDelta) error {
-			_, err := io.WriteString(os.Stdout, d.Text)
-			return err
-		},
-	})
+	printEvents(h, "Count to three.")
 	os.Exit(3) // unreachable: hangingModel never returns
+}
+
+// printEvents sends text in a new conversation, prints the conversation's
+// ID, and then prints the model's text and the calls' output as they are
+// shown, until the process is killed.
+func printEvents(h *Harness, text string) {
+	c, err := h.Open(ID{}, "gpt-a")
+	if err == nil {
+		_, err = c.Send(text)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	fmt.Println(c.ID())
+	for ev := range c.Events() {
+		switch ev := ev.(type) {
+		case Text:
+			io.WriteString(os.Stdout, ev.Delta.Text)
+		case CallOutput:
+			io.WriteString(os.Stdout, ev.Text)
+		}
+	}
 }
 
 // hangingModel shows shownBeforeCrash and then waits to be killed.
@@ -159,10 +164,7 @@ func TestResumeAfterSIGKILL(t *testing.T) {
 	defer h.Close()
 	useClock(h)
 
-	found, err := h.Resume(t.Context(), id, Output{})
-	if !found || err != nil {
-		t.Fatalf("Resume = %v, %v; want true, nil", found, err)
-	}
+	resume(t, h, id)
 	conv, err := h.Read(id)
 	if err != nil {
 		t.Fatal(err)
@@ -233,9 +235,7 @@ func TestResumeAfterSIGKILLInACall(t *testing.T) {
 			}
 			defer h.Close()
 
-			if found, err := h.Resume(t.Context(), id, Output{}); !found || err != nil {
-				t.Fatalf("Resume = %v, %v; want true, nil", found, err)
-			}
+			resume(t, h, id)
 			res := m.requests[0].Messages[2].(model.ToolResultMessage)
 			switch name {
 			case "read":

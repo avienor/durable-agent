@@ -127,11 +127,12 @@ func models(ctx context.Context) error {
 
 // ask asks a question in a new conversation, or with -c in an existing one,
 // and prints the answer as it streams in. Text that arrived stays printed
-// whatever stops the answer; the error then says why it stopped.
-func ask(ctx context.Context, args []string) error {
+// whatever stops the answer; the error then says why it stopped. A run that
+// was cut off in the conversation goes on first, and the question follows.
+func ask(ctx context.Context, args []string) (err error) {
 	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the error returned below says it once
-	slug := flags.String("model", defaultModel, "the model to ask; iona models lists them")
+	slug := flags.String("model", "", "the model to ask; iona models lists them. Default: the conversation's last, or "+defaultModel)
 	conv := flags.String("c", "", "the conversation to continue")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
@@ -142,10 +143,11 @@ func ask(ctx context.Context, args []string) error {
 	}
 	var id durable.ID
 	if *conv != "" {
-		var err error
 		if id, err = durable.ParseID(*conv); err != nil {
 			return err
 		}
+	} else if *slug == "" {
+		*slug = defaultModel
 	}
 
 	h, err := harness()
@@ -153,16 +155,28 @@ func ask(ctx context.Context, args []string) error {
 		return err
 	}
 	defer h.Close()
+	c, err := h.Open(id, *slug)
+	if err != nil {
+		return err
+	}
+	defer closeConv(c, &err)
 
-	p := printer{id: id} // a new conversation's ID comes with Begin
-	// explain needs only the ID given with -c.
-	_, err = h.Ask(ctx, durable.Question{Conversation: id, Text: question, Model: *slug}, p.output())
-	p.endLine()
-	return explain(id, err)
+	fmt.Fprintln(os.Stderr, "conversation", c.ID())
+	var p printer
+	if c.Resumed() {
+		if err := follow(ctx, c, &p); err != nil {
+			return err
+		}
+	}
+	if _, err := c.Send(question); err != nil {
+		return err
+	}
+	return follow(ctx, c, &p)
 }
 
-// resume finishes a run that a crash cut off and prints the rest of it.
-func resume(ctx context.Context, arg string) error {
+// resume goes on with a run that a crash or a leave cut off, and prints the
+// rest of it.
+func resume(ctx context.Context, arg string) (err error) {
 	id, err := durable.ParseID(arg)
 	if err != nil {
 		return err
@@ -172,14 +186,56 @@ func resume(ctx context.Context, arg string) error {
 		return err
 	}
 	defer h.Close()
-
-	p := printer{id: id}
-	found, err := h.Resume(ctx, id, p.output())
-	p.endLine()
-	if err == nil && !found {
-		fmt.Println("nothing to resume")
+	c, err := h.Open(id, "")
+	if err != nil {
+		return err
 	}
-	return explain(id, err)
+	defer closeConv(c, &err)
+
+	if !c.Resumed() {
+		fmt.Println("nothing to resume")
+		return nil
+	}
+	fmt.Fprintln(os.Stderr, "conversation", id)
+	var p printer
+	return follow(ctx, c, &p)
+}
+
+// follow prints c's events until its run ends, and returns why it ended,
+// unless the model answered. Ctrl-C aborts the run.
+func follow(ctx context.Context, c *durable.Conv, p *printer) error {
+	stop := context.AfterFunc(ctx, func() {
+		if err := c.Abort(); err != nil {
+			fmt.Fprintln(os.Stderr, "iona: abort:", err)
+		}
+	})
+	defer stop()
+	for ev := range c.Events() {
+		if err := p.print(ev); err != nil {
+			return err // closing leaves the run unfinished, to go on with later
+		}
+		switch ev := ev.(type) {
+		case durable.RunAnswered:
+			return nil
+		case durable.RunAborted:
+			return errors.New("answer aborted")
+		case durable.RunFailed:
+			err := errors.New(ev.Failure)
+			if ev.Kind == durable.FailureUsageLimit {
+				return fmt.Errorf("%w\nSee your usage at %s", err, usageURL)
+			}
+			return err
+		}
+	}
+	return c.Close() // the events ended before the run did: Close says why
+}
+
+// closeConv closes c, and sets *err to Close's error if nothing failed
+// before.
+func closeConv(c *durable.Conv, err *error) {
+	if cerr := c.Close(); *err == nil {
+		*err = cerr
+	}
 }
 
 // show prints a conversation: each input where it joined, the attempts that
@@ -257,76 +313,61 @@ func indent(s, prefix string) string {
 	return prefix + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+prefix)
 }
 
-// printer shows a run as it goes: the conversation's ID, each retry and the
-// tool calls on stderr, the model's text on stdout. Everything is printed
-// once it is committed, before the attempt or call ends, so after a retry
-// stdout also holds the failed attempt's text; the "retrying" line on stderr
-// marks where it stopped.
+// printer shows a run as it goes: each retry and the tool calls on stderr,
+// the model's text on stdout. Everything is printed once it is committed,
+// before the attempt or call ends, so after a retry stdout also holds the
+// failed attempt's text; the "retrying" line on stderr marks where it
+// stopped.
 type printer struct {
-	id    durable.ID      // the conversation, once known
-	named bool            // its ID is printed
 	open  io.Writer       // the stream whose last line has not ended; nil if none
 	shown map[string]bool // calls whose output was printed
 }
 
-func (p *printer) output() durable.Output {
-	return durable.Output{
-		Begin: func(id durable.ID, attempt int) error {
-			p.id = id
-			if err := p.name(); err != nil || attempt == 1 {
-				return err // a new turn needs no line of its own
-			}
-			p.endLine()
-			_, err := fmt.Fprintf(os.Stderr, "retrying: attempt %d\n", attempt)
+func (p *printer) print(ev durable.Event) error {
+	switch ev := ev.(type) {
+	case durable.AttemptStarted:
+		if ev.Attempt == 1 {
+			return nil // a new turn needs no line of its own
+		}
+		p.endLine()
+		_, err := fmt.Fprintf(os.Stderr, "retrying: attempt %d\n", ev.Attempt)
+		return err
+	case durable.Text:
+		return p.write(os.Stdout, ev.Delta.Text)
+	case durable.CallStarted:
+		p.endLine()
+		again := ""
+		if ev.Execution > 1 {
+			again = " (again)"
+		}
+		_, err := fmt.Fprintf(os.Stderr, "→ %s %s%s\n", ev.Call.Name, ev.Call.Arguments, again)
+		return err
+	case durable.CallOutput:
+		if p.shown == nil {
+			p.shown = map[string]bool{}
+		}
+		p.shown[ev.CallID] = true
+		return p.write(os.Stderr, ev.Text)
+	case durable.CallEnded:
+		r := ev.Result
+		p.endLine()
+		status := "done"
+		if r.IsError {
+			status = "failed"
+		}
+		if _, err := fmt.Fprintf(os.Stderr, "← %s %s\n", r.Name, status); err != nil {
 			return err
-		},
-		Text: func(d model.TextDelta) error {
-			return p.write(os.Stdout, d.Text)
-		},
-		Call: func(c model.ToolCall) error {
-			// A resumed run may call a tool before it sends any attempt.
-			if err := p.name(); err != nil {
-				return err
-			}
-			p.endLine()
-			_, err := fmt.Fprintf(os.Stderr, "→ %s %s\n", c.Name, c.Arguments)
+		}
+		if !p.shown[r.CallID] || r.IsError {
+			// What the model read, when its output was not shown or it
+			// carries Iona's notes.
+			_, err := fmt.Fprintln(os.Stderr, indent(r.Text, "  "))
 			return err
-		},
-		Output: func(callID, text string) error {
-			if p.shown == nil {
-				p.shown = map[string]bool{}
-			}
-			p.shown[callID] = true
-			return p.write(os.Stderr, text)
-		},
-		Result: func(r model.ToolResultMessage) error {
-			p.endLine()
-			status := "done"
-			if r.IsError {
-				status = "failed"
-			}
-			if _, err := fmt.Fprintf(os.Stderr, "← %s %s\n", r.Name, status); err != nil {
-				return err
-			}
-			if !p.shown[r.CallID] || r.IsError {
-				// What the model read, when its output was not shown or it
-				// carries Iona's notes.
-				_, err := fmt.Fprintln(os.Stderr, indent(r.Text, "  "))
-				return err
-			}
-			return nil
-		},
+		}
+	case durable.RunAnswered, durable.RunFailed, durable.RunAborted:
+		p.endLine()
 	}
-}
-
-// name prints the conversation's ID the first time it is known.
-func (p *printer) name() error {
-	if p.named || p.id == (durable.ID{}) {
-		return nil
-	}
-	p.named = true
-	_, err := fmt.Fprintln(os.Stderr, "conversation", p.id)
-	return err
+	return nil
 }
 
 // write prints text to w, keeping track of whether it ended its line.
@@ -349,18 +390,6 @@ func (p *printer) endLine() {
 	if p.open != nil {
 		fmt.Fprintln(p.open)
 		p.open = nil
-	}
-}
-
-// explain adds to err what the user can do about it.
-func explain(id durable.ID, err error) error {
-	switch {
-	case errors.Is(err, model.ErrUsageLimit):
-		return fmt.Errorf("%w\nSee your usage at %s", err, usageURL)
-	case errors.Is(err, durable.ErrUnfinishedRun):
-		return fmt.Errorf("%w; run iona resume %s", err, id)
-	default:
-		return err
 	}
 }
 

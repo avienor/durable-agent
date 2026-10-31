@@ -28,10 +28,6 @@ var (
 	// ErrNotFound means no conversation has the ID.
 	ErrNotFound = errors.New("no conversation")
 
-	// ErrUnfinishedRun means a crash cut off the conversation's last run.
-	// Resume finishes it; until then the conversation takes no question.
-	ErrUnfinishedRun = errors.New("unfinished run")
-
 	// errInterrupted is the failure of an attempt that a crash cut off.
 	errInterrupted = errors.New("interrupted: the process stopped before the attempt ended")
 
@@ -55,7 +51,7 @@ type Config struct {
 	// its directory, so later runs use it wherever they are started.
 	Dir string
 
-	// MaxTurns is stored with each run Ask starts; a run that reaches it
+	// MaxTurns is stored with each run Send starts; a run that reaches it
 	// ends with an error. 0 means no limit.
 	MaxTurns int
 }
@@ -112,8 +108,8 @@ func (h *Harness) Close() error {
 	return h.db.Close()
 }
 
-// ID names a conversation. The zero ID names none: Question uses it to start
-// a new conversation.
+// ID names a conversation. The zero ID names none: Open uses it to start a
+// new conversation.
 type ID struct{ s string }
 
 func newID() ID {
@@ -131,85 +127,6 @@ func ParseID(s string) (ID, error) {
 }
 
 func (id ID) String() string { return id.s }
-
-// Question is one user input to a conversation.
-type Question struct {
-	Conversation ID // the zero ID starts a new conversation
-	Text         string
-	Model        string // the slug to ask
-}
-
-// Output receives what a run shows. Every field may be nil. They are called
-// on the calling goroutine, each after the commit that holds what it is
-// given. An error from any of them ends the run.
-type Output struct {
-	// Begin reports that an attempt is about to send its request. attempt
-	// counts from 1 in each turn.
-	Begin func(id ID, attempt int) error
-	Text  func(model.TextDelta) error
-
-	Call   func(model.ToolCall) error          // a call is about to run
-	Output func(callID, text string) error     // output a running call wrote
-	Result func(model.ToolResultMessage) error // a call's result, as the model reads it
-}
-
-// Ask stores q as a new run of its conversation and runs it to its end.
-// Once q is stored, Ask returns the conversation's ID even when the run
-// fails. err is nil exactly when the model finished its answer.
-func (h *Harness) Ask(ctx context.Context, q Question, out Output) (ID, error) {
-	if q.Text == "" || q.Model == "" {
-		return ID{}, errors.New("a question needs text and a model")
-	}
-	id, create := q.Conversation, false
-	if id == (ID{}) {
-		id, create = newID(), true
-	} else if err := exists(h.db, id); err != nil {
-		return ID{}, err // before lock, which would create a lock file
-	}
-	unlock, err := h.lock(id)
-	if err != nil {
-		return ID{}, err
-	}
-	defer unlock()
-
-	r, err := h.accept(id, create, q)
-	if err != nil {
-		return ID{}, err
-	}
-	return id, h.drive(ctx, id, r, out)
-}
-
-// Resume finishes the conversation's unfinished run: one that a crash cut
-// off, or one whose process died while it waited to retry. A cut-off attempt
-// counts as failed, and a cut-off tool call runs again only if its tool is
-// replay-safe. found is false when there is nothing to resume, such as a run
-// the user aborted.
-//
-// Resume can itself crash at any point and be run again: each step is
-// committed, and the next Resume goes on from the last one.
-func (h *Harness) Resume(ctx context.Context, id ID, out Output) (found bool, err error) {
-	if err := exists(h.db, id); err != nil {
-		return false, err // before lock, which would create a lock file
-	}
-	unlock, err := h.lock(id)
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
-
-	r, found, err := h.openRun(id)
-	if err != nil || !found {
-		return false, err
-	}
-	if err := h.adoptDir(h.db, id); err != nil {
-		return true, err
-	}
-	// We hold the lock, so whatever the run left open, a crash cut off.
-	if err := h.recover(r); err != nil {
-		return true, err
-	}
-	return true, h.drive(ctx, id, r, out)
-}
 
 // Conversation is a stored conversation, as Read returns it.
 type Conversation struct {

@@ -2,7 +2,6 @@ package durable
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -17,7 +16,7 @@ import (
 
 // A turn that fails with retryable errors is asked again after each backoff,
 // and only the last attempt's answer goes back as history.
-func TestAskRetries(t *testing.T) {
+func TestRetries(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
 		{reason: model.StopError, err: &model.Error{HTTPStatus: http.StatusServiceUnavailable}},
@@ -27,14 +26,15 @@ func TestAskRetries(t *testing.T) {
 	h := open(t, m)
 	c := useClock(h)
 
+	id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 	var begun []int
-	out := Output{Begin: func(_ ID, n int) error { begun = append(begun, n); return nil }}
-	id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, out)
-	if err != nil {
-		t.Fatalf("Ask: %v", err)
+	for _, ev := range evs {
+		if a, ok := ev.(AttemptStarted); ok {
+			begun = append(begun, a.Attempt)
+		}
 	}
-	if want := []int{1, 2, 3}; !slices.Equal(begun, want) {
-		t.Errorf("attempts begun %v, want %v", begun, want)
+	if want := []int{1, 2, 3}; !slices.Equal(begun, want) || end(evs) != (RunAnswered{}) {
+		t.Errorf("attempts begun %v, ending with %+v; want %v, answered", begun, end(evs), want)
 	}
 	if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(c.slept, want) {
 		t.Errorf("waited %v, want %v", c.slept, want)
@@ -51,29 +51,28 @@ func TestAskRetries(t *testing.T) {
 		t.Errorf("stored attempts %v, want %v", stored, want)
 	}
 
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
-		t.Fatalf("Ask -c: %v", err)
-	}
+	ask(t, h, id, "gpt-a", "And Germany?")
 	if got, want := m.requests[3].Messages[1], assistant("gpt-a", model.Stop, model.Text{Text: "Paris"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("history holds %+v, want only the last attempt: %+v", got, want)
 	}
 }
 
-func TestAskRetriesOnlyWhatMayPass(t *testing.T) {
+// Only a failure that may pass is retried. One that ends the run says so,
+// and says when it needs the frontend's advice.
+func TestRetriesOnlyWhatMayPass(t *testing.T) {
 	tests := []struct {
-		name       string
-		reply      fakeReply
-		failOutput bool // Output.Text fails
-		retry      bool
+		name  string
+		reply fakeReply
+		retry bool
+		kind  FailureKind
 	}{
 		{name: "broken stream", reply: fakeReply{reason: model.StopError, err: errBroken}, retry: true},
 		{name: "HTTP 500", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 500}}, retry: true},
 		{name: "HTTP 429", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 429, Code: "rate_limit_exceeded"}}, retry: true},
-		{name: "plan usage ran out", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 429, Code: "subscription_sharing_usage_limit_exceeded"}}},
+		{name: "plan usage ran out", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 429, Code: "subscription_sharing_usage_limit_exceeded"}}, kind: FailureUsageLimit},
 		{name: "HTTP 400", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 400}}},
 		{name: "response.failed", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 200, Code: "server_error"}}},
 		{name: "aborted", reply: fakeReply{reason: model.StopAborted, err: context.Canceled}},
-		{name: "output failed", reply: fakeReply{deltas: []model.TextDelta{text(0, "Pa")}}, failOutput: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -81,13 +80,18 @@ func TestAskRetriesOnlyWhatMayPass(t *testing.T) {
 			h := open(t, m)
 			useClock(h)
 
-			var out Output
-			if tt.failOutput {
-				out.Text = func(model.TextDelta) error { return errors.New("stdout closed") }
+			_, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+			var want Event
+			switch {
+			case tt.retry:
+				want = RunAnswered{}
+			case tt.reply.reason == model.StopAborted:
+				want = RunAborted{}
+			default:
+				want = RunFailed{Failure: tt.reply.err.Error(), Kind: tt.kind}
 			}
-			h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, out)
-			if retried := len(m.requests) == 2; retried != tt.retry {
-				t.Errorf("retried = %v, want %v", retried, tt.retry)
+			if retried := len(m.requests) == 2; retried != tt.retry || !reflect.DeepEqual(end(evs), want) {
+				t.Errorf("retried = %v, ended with %+v; want %v, %+v", retried, end(evs), tt.retry, want)
 			}
 		})
 	}
@@ -95,7 +99,7 @@ func TestAskRetriesOnlyWhatMayPass(t *testing.T) {
 
 // After the fifth failure the run ends with the last failure, and the
 // conversation can go on.
-func TestAskGivesUpAfterFiveAttempts(t *testing.T) {
+func TestGivesUpAfterFiveAttempts(t *testing.T) {
 	m := &fakeModel{}
 	for range 5 {
 		m.replies = append(m.replies, fakeReply{reason: model.StopError, err: errBroken})
@@ -104,9 +108,9 @@ func TestAskGivesUpAfterFiveAttempts(t *testing.T) {
 	h := open(t, m)
 	c := useClock(h)
 
-	id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{})
-	if !errors.Is(err, model.ErrBrokenStream) {
-		t.Fatalf("Ask err = %v, want the last failure", err)
+	id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+	if want := (RunFailed{Failure: errBroken.Error()}); end(evs) != want {
+		t.Fatalf("run ended with %+v, want %+v", end(evs), want)
 	}
 	if len(m.requests) != 5 {
 		t.Errorf("sent %d requests, want 5", len(m.requests))
@@ -114,13 +118,14 @@ func TestAskGivesUpAfterFiveAttempts(t *testing.T) {
 	if want := []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}; !slices.Equal(c.slept, want) {
 		t.Errorf("waited %v, want %v", c.slept, want)
 	}
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
-		t.Errorf("Ask -c after the run gave up: %v", err)
+	if _, evs := ask(t, h, id, "gpt-a", "And Germany?"); end(evs) != (RunAnswered{}) {
+		t.Errorf("follow-up after the run gave up ended with %+v", end(evs))
 	}
 }
 
-// Ctrl-C during a backoff ends the run as aborted, and no new attempt starts.
-func TestAskAbortedDuringBackoff(t *testing.T) {
+// An abort during a backoff ends the run as aborted, and no new attempt
+// starts.
+func TestAbortedDuringBackoff(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
 		{deltas: []model.TextDelta{text(0, "Berlin")}},
@@ -129,13 +134,11 @@ func TestAskAbortedDuringBackoff(t *testing.T) {
 	useClock(h)
 	h.sleep = func(context.Context, time.Duration) error { return context.Canceled }
 
-	id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{})
-	if !errors.Is(err, context.Canceled) || !errors.Is(err, model.ErrBrokenStream) {
-		t.Fatalf("Ask err = %v, want the cancel and the failure before it", err)
+	id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+	if end(evs) != (RunAborted{}) {
+		t.Fatalf("run ended with %+v, want it aborted", end(evs))
 	}
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
-		t.Fatalf("Ask -c after the abort: %v", err)
-	}
+	ask(t, h, id, "gpt-a", "And Germany?")
 	if len(m.requests) != 2 {
 		t.Errorf("sent %d requests, want the first attempt and the follow-up", len(m.requests))
 	}
@@ -145,9 +148,9 @@ func TestAskAbortedDuringBackoff(t *testing.T) {
 }
 
 // A stream can break after a whole tool call arrived. That call never runs,
-// so it has a result saying so, and a Ctrl-C during the backoff leaves a
-// history the next question can send.
-func TestAskAbortedDuringBackoffAfterACall(t *testing.T) {
+// so it has a result saying so, and an abort during the backoff leaves a
+// history the next input can send.
+func TestAbortedDuringBackoffAfterACall(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{calls: []model.ToolCall{callTo("c1", "echo", "hi")}, reason: model.StopError, err: errBroken},
 		{deltas: []model.TextDelta{text(0, "Berlin")}},
@@ -156,13 +159,11 @@ func TestAskAbortedDuringBackoffAfterACall(t *testing.T) {
 	useClock(h)
 	h.sleep = func(context.Context, time.Duration) error { return context.Canceled }
 
-	id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Ask err = %v, want the cancel", err)
+	id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+	if end(evs) != (RunAborted{}) {
+		t.Fatalf("run ended with %+v, want it aborted", end(evs))
 	}
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
-		t.Fatalf("Ask -c after the abort: %v", err)
-	}
+	ask(t, h, id, "gpt-a", "And Germany?")
 	history := m.requests[1].Messages
 	res, ok := history[2].(model.ToolResultMessage)
 	if !ok || res.CallID != "c1" || !res.IsError || !strings.Contains(res.Text, errCallNotRun.Error()) {

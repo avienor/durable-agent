@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,21 +12,9 @@ import (
 	"github.com/avienor/iona/internal/model"
 )
 
-// askCrashing asks a question whose answer crashes the process, and returns
-// the new conversation's ID.
-func askCrashing(t *testing.T, h *Harness) ID {
-	t.Helper()
-	var id ID
-	crash(t, func() {
-		h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{
-			Begin: func(got ID, _ int) error { id = got; return nil },
-		})
-	})
-	return id
-}
-
-// A run a crash cut off is finished by Resume. The cut-off attempt is kept,
-// failed as interrupted, and the next one starts after its backoff.
+// A run a crash cut off goes on when its conversation is opened. The
+// cut-off attempt is kept, failed as interrupted, and the next one starts
+// after its backoff.
 func TestResumeAfterCrash(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, crash: true},
@@ -33,15 +22,12 @@ func TestResumeAfterCrash(t *testing.T) {
 	}}
 	h := open(t, m)
 	c := useClock(h)
-	id := askCrashing(t, h)
+	id := crashRun(t, h, "Capital of France?")
 
-	var begun []int
-	found, err := h.Resume(t.Context(), id, Output{Begin: func(_ ID, n int) error { begun = append(begun, n); return nil }})
-	if !found || err != nil {
-		t.Fatalf("Resume = %v, %v; want true, nil", found, err)
-	}
-	if !slices.Equal(begun, []int{2}) || !slices.Equal(c.slept, []time.Duration{time.Second}) {
-		t.Errorf("began attempts %v after waiting %v, want attempt 2 after 1s", begun, c.slept)
+	evs := resume(t, h, id)
+	want := []Event{AttemptStarted{Turn: 1, Attempt: 2}, Text{text(0, "Paris")}, RunAnswered{}}
+	if !reflect.DeepEqual(evs, want) || !slices.Equal(c.slept, []time.Duration{time.Second}) {
+		t.Errorf("resumed with %+v after waiting %v,\nwant %+v after 1s", evs, c.slept, want)
 	}
 
 	conv, err := h.Read(id)
@@ -64,7 +50,7 @@ func TestResumeAfterCrash(t *testing.T) {
 }
 
 // A process that died while it waited to retry left the retry time stored:
-// Resume waits only for what is left of it.
+// the run waits only for what is left of it.
 func TestResumeWaitsOnlyWhatIsLeft(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{reason: model.StopError, err: errBroken},
@@ -80,12 +66,10 @@ func TestResumeWaitsOnlyWhatIsLeft(t *testing.T) {
 		}
 		return record(ctx, d)
 	}
-	id := askCrashing(t, h)
+	id := crashRun(t, h, "Capital of France?")
 
 	dying = false
-	if found, err := h.Resume(t.Context(), id, Output{}); !found || err != nil {
-		t.Fatalf("Resume = %v, %v; want true, nil", found, err)
-	}
+	resume(t, h, id)
 	if want := []time.Duration{700 * time.Millisecond}; !slices.Equal(c.slept, want) {
 		t.Errorf("waited %v, want %v", c.slept, want)
 	}
@@ -94,10 +78,10 @@ func TestResumeWaitsOnlyWhatIsLeft(t *testing.T) {
 	}
 }
 
-// A Resume cancelled after the retry time has passed still ends the run as
+// An abort that comes after the retry time has passed still ends the run as
 // aborted: it does not start an attempt, and the cut-off answer stays the
 // run's answer.
-func TestResumeCancelledAfterBackoff(t *testing.T) {
+func TestAbortAfterBackoff(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
 		{deltas: []model.TextDelta{text(0, "Paris")}},
@@ -108,13 +92,15 @@ func TestResumeCancelledAfterBackoff(t *testing.T) {
 		c.t = c.t.Add(time.Hour)
 		panic("crash during the backoff")
 	}
-	id := askCrashing(t, h)
+	id := crashRun(t, h, "Capital of France?")
 
 	h.sleep = sleep
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if found, err := h.Resume(ctx, id, Output{}); !found || !errors.Is(err, context.Canceled) {
-		t.Fatalf("Resume = %v, %v; want true and the cancel", found, err)
+	r, _, err := h.openRun(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end, err := h.drive(aborted(t), id, r, ignore); end != (RunAborted{}) || err != nil {
+		t.Fatalf("drive = %+v, %v; want the run aborted", end, err)
 	}
 	if len(m.requests) != 1 {
 		t.Errorf("sent %d requests, want only the first attempt's", len(m.requests))
@@ -128,7 +114,7 @@ func TestResumeCancelledAfterBackoff(t *testing.T) {
 	}
 }
 
-// Five crashes in a row use up the turn's attempts: the fifth Resume ends
+// Five crashes in a row use up the turn's attempts: the fifth resume ends
 // the run with an error, and the conversation can go on.
 func TestResumeGivesUpAfterFiveCrashes(t *testing.T) {
 	m := &fakeModel{}
@@ -139,57 +125,50 @@ func TestResumeGivesUpAfterFiveCrashes(t *testing.T) {
 	h := open(t, m)
 	useClock(h)
 
-	id := askCrashing(t, h)
+	id := crashRun(t, h, "Capital of France?")
 	for range 4 {
-		crash(t, func() { h.Resume(t.Context(), id, Output{}) })
+		crashResume(t, h, id)
 	}
-	found, err := h.Resume(t.Context(), id, Output{})
-	if !found || !errors.Is(err, errInterrupted) {
-		t.Fatalf("fifth Resume = %v, %v; want true and the interruption", found, err)
+	evs := resume(t, h, id)
+	if f, ok := end(evs).(RunFailed); len(evs) != 1 || !ok || !strings.Contains(f.Failure, "gave up after 5 attempts") {
+		t.Fatalf("fifth resume = %+v, want only the run failed after 5 attempts", evs)
 	}
 	if len(m.requests) != 5 {
 		t.Errorf("sent %d requests, want 5", len(m.requests))
 	}
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
-		t.Errorf("Ask -c after the run gave up: %v", err)
+	if _, evs := ask(t, h, id, "gpt-a", "And Germany?"); end(evs) != (RunAnswered{}) {
+		t.Errorf("follow-up after the run gave up ended with %+v", end(evs))
 	}
 }
 
-func TestResumeFindsNothing(t *testing.T) {
+// Opening a conversation whose runs have all ended, answered or aborted,
+// resumes nothing.
+func TestOpenFindsNothingToResume(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Paris")}},
 		{deltas: []model.TextDelta{text(0, "Ber")}, reason: model.StopAborted, err: errors.New("canceled")},
 	}}
 	h := open(t, m)
 
-	finished, _ := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{})
-	aborted, _ := h.Ask(t.Context(), Question{Text: "Capital of Germany?", Model: "gpt-a"}, Output{})
+	finished, _ := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+	aborted, _ := ask(t, h, ID{}, "gpt-a", "Capital of Germany?")
 	for name, id := range map[string]ID{"finished": finished, "aborted": aborted} {
-		if found, err := h.Resume(t.Context(), id, Output{}); found || err != nil {
-			t.Errorf("Resume of the %s run = %v, %v; want false, nil", name, found, err)
+		c, err := h.Open(id, "")
+		if err != nil {
+			t.Fatalf("Open of the %s run: %v", name, err)
 		}
-	}
-	if _, err := h.Resume(t.Context(), newID(), Output{}); !errors.Is(err, ErrNotFound) {
-		t.Errorf("Resume of an unknown conversation: err = %v, want ErrNotFound", err)
+		if c.Resumed() {
+			t.Errorf("Open of the %s run resumed it", name)
+		}
+		closeConv(t, c)
 	}
 	if _, err := h.Read(newID()); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Read of an unknown conversation: err = %v, want ErrNotFound", err)
 	}
 }
 
-// A conversation a crash cut off takes no new question until it is resumed.
-func TestAskAfterCrashNeedsResume(t *testing.T) {
-	h := open(t, &fakeModel{replies: []fakeReply{{crash: true}}})
-	id := askCrashing(t, h)
-
-	_, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{})
-	if !errors.Is(err, ErrUnfinishedRun) {
-		t.Errorf("err = %v, want ErrUnfinishedRun", err)
-	}
-}
-
-// While one harness runs a conversation, another one, as another process
-// would, finds it busy. Read still works.
+// While one harness has a conversation open, another one, as another process
+// would, finds it busy, until the first closes it. Read still works.
 func TestConversationBusy(t *testing.T) {
 	dir := t.TempDir()
 	other, err := Open(dir, &fakeModel{}, Config{})
@@ -204,27 +183,29 @@ func TestConversationBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-
-	_, err = h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{
-		Text: func(model.TextDelta) error {
-			// The ID is in the database by now, though Ask has not returned it.
-			var id ID
-			if err := h.db.QueryRow(`SELECT id FROM conversations`).Scan(&id.s); err != nil {
-				return err
-			}
-			if _, err := other.Resume(t.Context(), id, Output{}); !errors.Is(err, ErrBusy) {
-				t.Errorf("Resume from another harness: err = %v, want ErrBusy", err)
-			}
-			if _, err := other.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); !errors.Is(err, ErrBusy) {
-				t.Errorf("Ask -c from another harness: err = %v, want ErrBusy", err)
-			}
-			if _, err := other.Read(id); err != nil {
-				t.Errorf("Read from another harness: %v", err)
-			}
-			return nil
-		},
-	})
+	c, err := h.Open(ID{}, "gpt-a")
 	if err != nil {
-		t.Fatalf("Ask: %v", err)
+		t.Fatal(err)
 	}
+	if _, err := c.Send("Capital of France?"); err != nil {
+		t.Fatal(err)
+	}
+	takeRun(t, c, func(ev Event) {
+		if _, ok := ev.(Text); !ok {
+			return
+		}
+		if _, err := other.Open(c.ID(), ""); !errors.Is(err, ErrBusy) {
+			t.Errorf("Open from another harness: err = %v, want ErrBusy", err)
+		}
+		if _, err := other.Read(c.ID()); err != nil {
+			t.Errorf("Read from another harness: %v", err)
+		}
+	})
+	closeConv(t, c)
+
+	oc, err := other.Open(c.ID(), "")
+	if err != nil {
+		t.Fatalf("Open from another harness after Close: %v", err)
+	}
+	closeConv(t, oc)
 }

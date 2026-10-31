@@ -33,6 +33,7 @@ const (
 
 // input is a stored user input of a run.
 type input struct {
+	id    int64
 	text  string
 	state inputState
 	after int // the attempt it joined after; 0 when it joined before the first turn
@@ -71,58 +72,64 @@ func exists(q querier, id ID) error {
 	return err
 }
 
-// accept stores q as a new run of conversation id, with its first attempt
-// started, in one commit. create says the conversation is new. An existing
-// conversation must have no unfinished run.
-func (h *Harness) accept(id ID, create bool, q Question) (run, error) {
+// accept stores text as the input that starts a new run of conversation id,
+// which asks the model slug, with the run's first attempt started, in one
+// commit. It stores the conversation too if it is new. The conversation must
+// have no unfinished run.
+func (h *Harness) accept(id ID, text, slug string) (run, InputID, error) {
 	now := h.now().UnixMilli()
 	tx, err := h.db.Begin()
 	if err != nil {
-		return run{}, err
+		return run{}, InputID{}, err
 	}
 	defer tx.Rollback()
 
-	if create {
-		if _, err := tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?)`, id.s, now); err != nil {
-			return run{}, err
-		}
-	} else {
-		if err := exists(tx, id); err != nil {
-			return run{}, err
-		}
-		var open int
-		err := tx.QueryRow(`SELECT count(*) FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).Scan(&open)
-		if err != nil {
-			return run{}, err
-		}
-		if open != 0 {
-			return run{}, fmt.Errorf("conversation %s has an %w", id, ErrUnfinishedRun)
-		}
+	if _, err := tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?) ON CONFLICT DO NOTHING`, id.s, now); err != nil {
+		return run{}, InputID{}, err
+	}
+	var open int
+	if err := tx.QueryRow(`SELECT count(*) FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).Scan(&open); err != nil {
+		return run{}, InputID{}, err
+	}
+	if open != 0 {
+		return run{}, InputID{}, fmt.Errorf("conversation %s has a run going on", id)
 	}
 	if err := h.adoptDir(tx, id); err != nil {
-		return run{}, err
+		return run{}, InputID{}, err
 	}
 
-	r := run{model: q.Model}
+	r := run{model: slug}
 	err = tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
 	if err != nil {
-		return run{}, err
+		return run{}, InputID{}, err
 	}
 	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, model) VALUES (?, ?, ?) RETURNING id`,
 		id.s, r.ordinal, r.model).Scan(&r.id)
 	if err != nil {
-		return run{}, err
+		return run{}, InputID{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO inputs (run_id, text, state) VALUES (?, ?, ?)`, r.id, q.Text, inputJoined); err != nil {
-		return run{}, err
+	var in InputID
+	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state) VALUES (?, ?, ?) RETURNING id`, r.id, text, inputJoined).Scan(&in.n)
+	if err != nil {
+		return run{}, InputID{}, err
 	}
 	if _, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) VALUES (?, ?)`, r.id, h.cfg.MaxTurns); err != nil {
-		return run{}, err
+		return run{}, InputID{}, err
 	}
 	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, 1, ?)`, r.id, now); err != nil {
-		return run{}, err
+		return run{}, InputID{}, err
 	}
-	return r, tx.Commit()
+	return r, in, tx.Commit()
+}
+
+// lastModel returns the model the conversation's last run asked.
+func (h *Harness) lastModel(id ID) (string, error) {
+	var slug string
+	err := h.db.QueryRow(`SELECT model FROM runs WHERE conversation_id = ? ORDER BY ordinal DESC LIMIT 1`, id.s).Scan(&slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("conversation %s has no run to take a model from", id)
+	}
+	return slug, err
 }
 
 // adoptDir gives conversation id the harness's directory if it has none.
@@ -412,8 +419,9 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
 	return results, nil
 }
 
-// recover settles what a crash left open in r, in one commit, so that next
-// can go on from it. The caller holds the conversation's lock, so no process
+// recover settles what a crash or a Close left open in r, in one commit, so
+// that next can go on from it. It returns the event that ends r when it
+// gives up on the run. The caller holds the conversation's lock, so no process
 // is running r.
 //
 // A cut-off attempt fails as interrupted and counts toward the attempt
@@ -421,13 +429,13 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, error) {
 // only when the tool was replay-safe when the run started and still is now;
 // otherwise it gets an interrupted result with the output stored before the
 // crash. A call cut off maxAttempts times gets an error result instead.
-func (h *Harness) recover(r run) error {
+func (h *Harness) recover(r run) (Event, error) {
 	s, err := h.load(r)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if s.aborting {
-		return nil // finishAbort settles it, cut-off calls included
+		return nil, nil // finishAbort settles it, cut-off calls included
 	}
 	i := len(s.attempts) - 1
 	last := s.attempts[i]
@@ -436,18 +444,18 @@ func (h *Harness) recover(r run) error {
 		msg := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
 		at, retry := h.retryAt(nth, msg, errInterrupted)
 		if _, err := h.endAttempt(r, last.n, msg, errInterrupted, at); err != nil {
-			return err
+			return nil, err
 		}
 		if !retry {
-			return fmt.Errorf("gave up after %d attempts: %w", nth, errInterrupted)
+			return failed(fmt.Errorf("gave up after %d attempts: %w", nth, errInterrupted)), nil
 		}
-		return nil
+		return nil, nil
 	}
 
 	now := h.now().UnixMilli()
 	tx, err := h.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	for _, c := range last.calls {
@@ -465,7 +473,7 @@ func (h *Harness) recover(r run) error {
 				WHERE run_id = ? AND attempt_no = ? AND part_no = ? AND number = ?`,
 				now, r.id, last.n, c.part, tr.number)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
 		crashes := 1
@@ -485,10 +493,10 @@ func (h *Harness) recover(r run) error {
 			failure = errCallInterrupted
 		}
 		if err := setResult(tx, r, last.n, c.part, tool.Result(c.call, tr.out, failure)); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	return nil, tx.Commit()
 }
 
 // load reads r as stored.
@@ -607,12 +615,12 @@ func (h *Harness) inputs(run int64) ([]input, error) {
 	var list []input
 	err := each(h.db, func(rows *sql.Rows) error {
 		var in input
-		if err := rows.Scan(&in.text, &in.state, &in.after); err != nil {
+		if err := rows.Scan(&in.id, &in.text, &in.state, &in.after); err != nil {
 			return err
 		}
 		list = append(list, in)
 		return nil
-	}, `SELECT text, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
+	}, `SELECT id, text, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
 	return list, err
 }
 

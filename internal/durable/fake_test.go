@@ -27,8 +27,7 @@ type fakeReply struct {
 }
 
 // crash runs f, which must crash as a killed process would: f stops without
-// returning, and its deferred unlock releases the lock as the kernel would.
-// Every commit f made stays; nothing after the crash runs.
+// returning. Every commit f made stays; nothing after the crash runs.
 func crash(t *testing.T, f func()) {
 	t.Helper()
 	defer func() {
@@ -117,3 +116,111 @@ func useClock(h *Harness) *clock {
 
 // errBroken is what the model returns for a stream that broke.
 var errBroken = fmt.Errorf("%w: unexpected EOF", model.ErrBrokenStream)
+
+// takeRun takes c's events until a run ends and returns them, its end last.
+// on, if not nil, sees each event as it is taken.
+func takeRun(t *testing.T, c *Conv, on func(Event)) []Event {
+	t.Helper()
+	var evs []Event
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case ev, ok := <-c.Events():
+			if !ok {
+				t.Fatalf("events ended before the run did, with %v; events: %+v", c.Close(), evs)
+			}
+			evs = append(evs, ev)
+			if on != nil {
+				on(ev)
+			}
+			switch ev.(type) {
+			case RunAnswered, RunFailed, RunAborted:
+				return evs
+			}
+		case <-timeout:
+			t.Fatalf("the run did not end in 10s; events: %+v", evs)
+		}
+	}
+}
+
+// ask opens conversation id, or a new one for the zero ID, sends text for
+// the model slug, and returns the conversation and the run's events.
+func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
+	t.Helper()
+	c, err := h.Open(id, slug)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer closeConv(t, c)
+	if _, err := c.Send(text); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	return c.ID(), takeRun(t, c, nil)
+}
+
+// resume opens conversation id, which must have an unfinished run, and
+// returns the events of that run.
+func resume(t *testing.T, h *Harness, id ID) []Event {
+	t.Helper()
+	c, err := h.Open(id, "")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer closeConv(t, c)
+	if !c.Resumed() {
+		t.Fatal("Open found no unfinished run")
+	}
+	return takeRun(t, c, nil)
+}
+
+func closeConv(t *testing.T, c *Conv) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("Close: %v", err)
+	}
+}
+
+// end returns the last of evs, which ends a run.
+func end(evs []Event) Event {
+	if len(evs) == 0 {
+		return nil
+	}
+	return evs[len(evs)-1]
+}
+
+// crashRun stores text as the first input of a new conversation and drives
+// its run on this goroutine, where the run must crash: see crash.
+func crashRun(t *testing.T, h *Harness, text string) ID {
+	t.Helper()
+	id := newID()
+	r, _, err := h.accept(id, text, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crash(t, func() { h.drive(t.Context(), id, r, ignore) })
+	return id
+}
+
+// crashResume goes on with conversation id's unfinished run on this
+// goroutine, as Open would, where it must crash again.
+func crashResume(t *testing.T, h *Harness, id ID) {
+	t.Helper()
+	r, found, err := h.openRun(id)
+	if err != nil || !found {
+		t.Fatalf("openRun = %v, %v; want the unfinished run", found, err)
+	}
+	crash(t, func() {
+		if end, err := h.recover(r); end == nil && err == nil {
+			h.drive(t.Context(), id, r, ignore)
+		}
+	})
+}
+
+func ignore(Event) error { return nil }
+
+// aborted returns a context cancelled as Abort cancels a run's work.
+func aborted(t *testing.T) context.Context {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(errAborted)
+	return ctx
+}

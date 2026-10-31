@@ -1,0 +1,256 @@
+package durable
+
+import (
+	"context"
+	"errors"
+	"sync"
+)
+
+var (
+	// errClosed is why a conversation's work stops when its frontend closes
+	// it. Nothing is committed after it, so the run is left as a crash
+	// would leave it.
+	errClosed = errors.New("conversation closed")
+	// errAborted is why a run's work stops when the user stops the run.
+	errAborted = errors.New("aborted by the user")
+)
+
+// closed reports whether ctx was cancelled because the conversation was
+// closed.
+func closed(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), errClosed)
+}
+
+// Conv is a conversation a frontend has open. While it is open, a goroutine
+// of its own runs the conversation's runs and sends what they do on Events.
+// The database is all that goroutine shares with Send and Abort, apart from
+// which run it is driving.
+type Conv struct {
+	h       *Harness
+	id      ID
+	model   string // the slug the runs Send starts ask
+	resumed bool
+	unlock  func()
+
+	events chan Event
+	wake   chan struct{} // room for one signal: Send stored an input
+	ctx    context.Context
+	cancel context.CancelCauseFunc // with errClosed, by Close
+	done   chan struct{}           // closed once the goroutine has stopped
+	err    error                   // why it stopped, if not for Close; read after done
+	once   sync.Once               // releases the lock
+
+	mu      sync.Mutex
+	running int64                   // the run the goroutine is driving; 0 between runs
+	stopRun context.CancelCauseFunc // cancels running's work
+}
+
+// Open opens conversation id for a frontend, or a new conversation for the
+// zero ID, which is stored with its first input. The runs Send starts ask
+// the model slug, or for an empty slug the model the conversation's last
+// run asked. Open takes the conversation's lock, which Close releases, so it
+// fails with ErrBusy while another process has the conversation open.
+//
+// A run that a crash or a Close left unfinished goes on at once. Its
+// cut-off attempt counts as failed, and a cut-off tool call runs again only
+// if its tool is replay-safe.
+func (h *Harness) Open(id ID, slug string) (*Conv, error) {
+	if id == (ID{}) {
+		if slug == "" {
+			return nil, errors.New("a new conversation needs a model")
+		}
+		id = newID()
+	} else if err := exists(h.db, id); err != nil {
+		return nil, err // before lock, which would create a lock file
+	}
+	unlock, err := h.lock(id)
+	if err != nil {
+		return nil, err
+	}
+	if slug == "" {
+		slug, err = h.lastModel(id)
+	}
+	var r run
+	var resumed bool
+	if err == nil {
+		r, resumed, err = h.openRun(id)
+	}
+	if err == nil && resumed {
+		err = h.adoptDir(h.db, id)
+	}
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+
+	ctx, cancel := context.WithCancelCause(context.Background())
+	c := &Conv{
+		h: h, id: id, model: slug, resumed: resumed, unlock: unlock,
+		events: make(chan Event), wake: make(chan struct{}, 1),
+		ctx: ctx, cancel: cancel, done: make(chan struct{}),
+	}
+	go c.loop(r)
+	return c, nil
+}
+
+// ID returns the conversation's ID, which for a new conversation names
+// nothing stored until the first Send.
+func (c *Conv) ID() ID { return c.id }
+
+// Resumed reports whether Open found an unfinished run, which the
+// conversation goes on with before anything else.
+func (c *Conv) Resumed() bool { return c.resumed }
+
+// Events returns the channel the conversation's runs report on. It has no
+// buffer: a run waits until the frontend takes each event. It is closed once
+// the conversation's work has stopped, after Close or after a failure that
+// Close then returns.
+func (c *Conv) Events() <-chan Event { return c.events }
+
+// Send stores text as the user's next input and returns once it is
+// committed, without waiting for the run it starts. The run's events follow,
+// starting with InputJoined. Send fails while a run goes on.
+func (c *Conv) Send(text string) (InputID, error) {
+	if text == "" {
+		return InputID{}, errors.New("an input needs text")
+	}
+	if c.ctx.Err() != nil {
+		return InputID{}, errClosed
+	}
+	_, in, err := c.h.accept(c.id, text, c.model)
+	if err != nil {
+		return InputID{}, err
+	}
+	select {
+	case c.wake <- struct{}{}:
+	default: // a signal is already waiting, and the goroutine reads the store when it takes it
+	}
+	return in, nil
+}
+
+// Abort stops the run going on, as Ctrl-C does: the run ends as aborted,
+// and its events end with RunAborted. The mark that the user stopped it is
+// committed before anything stops, so a crash in between still ends the run
+// as aborted, and a run that has not started its work yet ends at its
+// start. With no run going on, Abort does nothing.
+func (c *Conv) Abort() error {
+	if c.ctx.Err() != nil {
+		return errClosed
+	}
+	r, found, err := c.h.openRun(c.id)
+	if err != nil || !found {
+		return err
+	}
+	if err := c.h.requestAbort(r); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running == r.id {
+		c.stopRun(errAborted)
+	}
+	return nil
+}
+
+// Close stops the conversation's work without ending its run: a run going
+// on stays unfinished, as after a crash, and goes on the next time the
+// conversation is opened. Close waits until the work has stopped and Events
+// is closed, then releases the lock. It returns the failure that stopped the
+// work earlier, if one did.
+func (c *Conv) Close() error {
+	c.cancel(errClosed)
+	<-c.done
+	c.once.Do(c.unlock)
+	return c.err
+}
+
+// loop runs the conversation's runs until it is closed: first the
+// unfinished run Open found, if any, then each run an input starts.
+func (c *Conv) loop(resume run) {
+	defer close(c.done)
+	defer close(c.events)
+	if err := c.work(resume); !errors.Is(err, errClosed) {
+		c.err = err
+	}
+}
+
+func (c *Conv) work(resume run) error {
+	if c.resumed {
+		if err := c.goOn(resume, true); err != nil {
+			return err
+		}
+	}
+	for {
+		select {
+		case <-c.wake:
+		case <-c.ctx.Done():
+			return errClosed
+		}
+		r, found, err := c.h.openRun(c.id)
+		if err != nil {
+			return err
+		}
+		if found {
+			if err := c.goOn(r, false); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// goOn drives r until it ends, and reports how it ended. A run Open found is
+// recovered first. A run an input started reports its inputs as joined.
+func (c *Conv) goOn(r run, resumed bool) error {
+	ctx, stop := context.WithCancelCause(c.ctx)
+	defer stop(nil)
+	c.mu.Lock()
+	c.running, c.stopRun = r.id, stop
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.running, c.stopRun = 0, nil
+		c.mu.Unlock()
+	}()
+
+	var end Event
+	var err error
+	if resumed {
+		end, err = c.h.recover(r)
+	} else {
+		err = c.joined(r)
+	}
+	if err == nil && end == nil {
+		end, err = c.h.drive(ctx, c.id, r, c.emit)
+	}
+	if err != nil {
+		return err
+	}
+	return c.emit(end)
+}
+
+// joined reports the inputs that joined r before its first turn.
+func (c *Conv) joined(r run) error {
+	ins, err := c.h.inputs(r.id)
+	if err != nil {
+		return err
+	}
+	for _, in := range ins {
+		if in.state == inputJoined && in.after == 0 {
+			if err := c.emit(InputJoined{Input: InputID{in.id}}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// emit gives ev to the frontend, and waits until it takes it or the
+// conversation is closed.
+func (c *Conv) emit(ev Event) error {
+	select {
+	case c.events <- ev:
+		return nil
+	case <-c.ctx.Done():
+		return errClosed
+	}
+}

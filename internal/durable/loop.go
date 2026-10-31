@@ -74,12 +74,11 @@ type step interface{ isStep() }
 
 type (
 	// sendAttempt sends attempt n, which has started, the nth of its turn.
-	sendAttempt struct{ n, nth int }
-	// retryAttempt waits until at and starts attempt n, the nth of its turn.
+	sendAttempt struct{ n, turn, nth int }
+	// retryAttempt waits until at and starts attempt n.
 	retryAttempt struct {
-		n, nth  int
-		at      time.Time
-		failure string
+		n  int
+		at time.Time
 	}
 	// runTools runs the calls of the attempt that have no result.
 	runTools struct{ attempt attemptState }
@@ -99,8 +98,8 @@ func (limitReached) isStep() {}
 func (finishAbort) isStep()  {}
 
 // next decides from what is stored what an unfinished run does now. It is
-// pure, so Ask and Resume can both loop over it: whatever a crash left, it
-// is a state next already knows.
+// pure, so a new run and a resumed one loop over it alike: whatever a crash
+// left, it is a state next already knows.
 func next(s runState) (step, error) {
 	if s.aborting {
 		return finishAbort{}, nil
@@ -113,9 +112,9 @@ func next(s runState) (step, error) {
 	turn, nth := s.position(i)
 	switch {
 	case !last.ended:
-		return sendAttempt{n: last.n, nth: nth}, nil
+		return sendAttempt{n: last.n, turn: turn, nth: nth}, nil
 	case !last.retryAt.IsZero():
-		return retryAttempt{n: last.n + 1, nth: nth + 1, at: last.retryAt, failure: last.failure}, nil
+		return retryAttempt{n: last.n + 1, at: last.retryAt}, nil
 	case !last.closesTurn():
 		// endAttempt ends the run in the same commit as such an attempt.
 		return nil, fmt.Errorf("run %d is open, but its last attempt ended it", s.run.ordinal)
@@ -131,98 +130,111 @@ func next(s runState) (step, error) {
 	return startTurn{n: last.n + 1}, nil
 }
 
-// drive runs r from where it stands until it ends. Every step commits
-// before the next one starts.
-func (h *Harness) drive(ctx context.Context, id ID, r run, out Output) error {
-	// failed is why the last attempt this process sent failed, if it did. A
-	// retry reports it as it came, not as the text it was stored as.
-	var failed error
+// drive runs r from where it stands until it ends, and returns the event
+// that reports how it ended. It returns an error instead when it cannot go
+// on: the conversation was closed, which leaves r as a crash would, or a
+// commit failed. Every step commits before the next one starts, and every
+// event is given to emit after the commit that holds it.
+func (h *Harness) drive(ctx context.Context, id ID, r run, emit func(Event) error) (Event, error) {
 	for {
+		if closed(ctx) {
+			return nil, errClosed
+		}
 		s, err := h.load(r)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		st, err := next(s)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		switch st := st.(type) {
 		case sendAttempt:
-			msg, err := h.attempt(ctx, id, r, st.n, st.nth, out)
+			msg, err := h.attempt(ctx, id, r, st, emit)
+			if closed(ctx) {
+				return nil, errClosed // the attempt stays open, and the next Open fails it as interrupted
+			}
 			at, _ := h.retryAt(st.nth, msg, err)
 			ended, serr := h.endAttempt(r, st.n, msg, err, at)
 			if serr != nil {
-				return errors.Join(err, serr)
+				return nil, errors.Join(err, serr)
 			}
 			if ended {
-				return err // nil for an answer the model finished
+				return ending(msg, err), nil
 			}
-			failed = err
 		case retryAttempt:
-			if failed == nil {
-				failed = errors.New(st.failure) // stored by a process before this one
+			if end, err := h.retry(ctx, r, st.n, st.at); end != nil || err != nil {
+				return end, err
 			}
-			if err := h.retry(ctx, r, st.n, st.at, failed); err != nil {
-				return err
-			}
-			failed = nil
 		case runTools:
-			if err := h.runTools(ctx, id, r, st.attempt, out); err != nil {
-				return err
+			if end, err := h.runTools(ctx, id, r, st.attempt, emit); end != nil || err != nil {
+				return end, err
 			}
 		case startTurn:
 			if err := h.startAttempt(r, st.n); err != nil {
-				return err
+				return nil, err
 			}
 		case limitReached:
 			failure := fmt.Errorf("stopped after %d turns, the run's limit", st.turns)
-			return errors.Join(failure, h.endRun(r, model.StopError, failure.Error()))
+			if err := h.endRun(r, model.StopError, failure.Error()); err != nil {
+				return nil, err
+			}
+			return failed(failure), nil
 		case finishAbort:
-			return h.abort(r, out, context.Canceled)
+			return h.abort(r, emit)
 		default:
-			return fmt.Errorf("unknown step %T", st)
+			return nil, fmt.Errorf("unknown step %T", st)
 		}
 	}
 }
 
-// retry waits until at, then starts attempt n of r. A cancel during the
-// wait ends the run as aborted instead. failure is why the attempt before
-// failed.
-func (h *Harness) retry(ctx context.Context, r run, n int, at time.Time, failure error) error {
+// ending returns the event for a run whose last attempt stopped as msg did,
+// with err.
+func ending(msg model.Message, err error) Event {
+	switch {
+	case err == nil:
+		return RunAnswered{}
+	case msg.StopReason == model.StopAborted:
+		return RunAborted{}
+	default:
+		return failed(err)
+	}
+}
+
+// retry waits until at, then starts attempt n of r. An abort during the
+// wait ends the run as aborted instead.
+func (h *Harness) retry(ctx context.Context, r run, n int, at time.Time) (Event, error) {
 	if err := h.wait(ctx, at); err != nil {
-		aborted := fmt.Errorf("answer aborted while waiting to retry: %w (last failure: %w)", err, failure)
-		if serr := h.endRun(r, model.StopAborted, ""); serr != nil {
-			return errors.Join(aborted, serr)
+		if closed(ctx) {
+			return nil, errClosed
 		}
-		return aborted
+		if err := h.endRun(r, model.StopAborted, ""); err != nil {
+			return nil, err
+		}
+		return RunAborted{}, nil
 	}
-	return h.startAttempt(r, n)
+	return nil, h.startAttempt(r, n)
 }
 
-// attempt sends the request for attempt n of r, the nth of its turn, with
-// the conversation so far. Each delta is committed before out sees it; if
-// the commit fails, the turn stops.
-func (h *Harness) attempt(ctx context.Context, id ID, r run, n, nth int, out Output) (model.Message, error) {
-	failed := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
+// attempt sends the request for attempt st of r with the conversation so
+// far. Each delta is committed before emit is given it; if the commit fails,
+// the turn stops.
+func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emit func(Event) error) (model.Message, error) {
+	broken := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
 	history, err := h.history(id, r)
 	if err != nil {
-		return failed, err
+		return broken, err
 	}
-	if out.Begin != nil {
-		if err := out.Begin(id, nth); err != nil {
-			return failed, err
-		}
+	if err := emit(AttemptStarted{Turn: st.turn, Attempt: st.nth}); err != nil {
+		return broken, err
 	}
 	seq := 0
 	req := model.Request{Model: r.model, Messages: history, Tools: h.specs}
 	return h.model.Turn(ctx, req, func(d model.TextDelta) error {
 		seq++
-		if err := h.appendDelta(r, n, seq, d); err != nil {
+		if err := h.appendDelta(r, st.n, seq, d); err != nil {
 			return err
 		}
-		if out.Text == nil {
-			return nil
-		}
-		return out.Text(d)
+		return emit(Text{Delta: d})
 	})
 }

@@ -22,7 +22,7 @@ func BenchmarkDeltaCommit(b *testing.B) {
 			if _, err := h.db.Exec("PRAGMA synchronous = " + sync); err != nil {
 				b.Fatal(err)
 			}
-			r, err := h.accept(newID(), true, Question{Text: "Count to a million.", Model: "gpt-a"})
+			r, _, err := h.accept(newID(), "Count to a million.", "gpt-a")
 			if err != nil {
 				b.Fatal(err)
 			}

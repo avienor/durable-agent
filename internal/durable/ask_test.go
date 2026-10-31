@@ -19,86 +19,103 @@ func assistant(slug string, reason model.StopReason, parts ...model.Text) model.
 }
 
 // A follow-up sends the whole conversation, with each answer as it was
-// stored: its text and the opaque data OpenAI needs back.
-func TestAskContinuesConversation(t *testing.T) {
+// stored: its text and the opaque data OpenAI needs back. Without a model,
+// a conversation asks the one its last run asked.
+func TestSendContinuesConversation(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris"), text(1, "!")}, opaque: []string{"o0", "o1"}},
 		{deltas: []model.TextDelta{text(0, "Berlin")}},
+		{deltas: []model.TextDelta{text(0, "Rome")}},
 	}}
 	h := open(t, m)
 
-	var shown strings.Builder
-	out := Output{Text: func(d model.TextDelta) error { shown.WriteString(d.Text); return nil }}
-	id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, out)
-	if err != nil {
-		t.Fatalf("Ask: %v", err)
-	}
+	id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 	if id == (ID{}) {
-		t.Fatal("Ask returned the zero ID for a new conversation")
+		t.Fatal("a new conversation has the zero ID")
 	}
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-b"}, out); err != nil {
-		t.Fatalf("Ask -c: %v", err)
+	want := []Event{
+		InputJoined{InputID{1}}, // the database's first input
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{text(0, "Pa")}, Text{text(0, "ris")}, Text{text(1, "!")},
+		RunAnswered{},
 	}
+	if !reflect.DeepEqual(evs, want) {
+		t.Errorf("events = %+v,\nwant %+v", evs, want)
+	}
+	ask(t, h, id, "gpt-b", "And Germany?")
+	ask(t, h, id, "", "And Italy?")
 
-	if shown.String() != "Paris!Berlin" {
-		t.Errorf("shown %q, want %q", shown.String(), "Paris!Berlin")
-	}
-	want := []model.HistoryMessage{
+	history := []model.HistoryMessage{
 		model.UserText("Capital of France?"),
 		assistant("gpt-a", model.Stop, model.Text{Text: "Paris", Opaque: "o0"}, model.Text{Text: "!", Opaque: "o1"}),
 		model.UserText("And Germany?"),
 	}
-	if got := m.requests[1]; got.Model != "gpt-b" || !reflect.DeepEqual(got.Messages, want) {
-		t.Errorf("second request = %+v,\nwant model gpt-b and messages %+v", got, want)
+	if got := m.requests[1]; got.Model != "gpt-b" || !reflect.DeepEqual(got.Messages, history) {
+		t.Errorf("second request = %+v,\nwant model gpt-b and messages %+v", got, history)
+	}
+	if got := m.requests[2].Model; got != "gpt-b" {
+		t.Errorf("third request asked %q, want gpt-b, the model of the run before", got)
 	}
 }
 
-// Each delta is in the database before the caller is given it.
-func TestAskCommitsBeforeShowing(t *testing.T) {
+// Each delta is in the database before the frontend is given it.
+func TestSendCommitsBeforeShowing(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}}}}
 	h := open(t, m)
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	if _, err := c.Send("Capital of France?"); err != nil {
+		t.Fatal(err)
+	}
 
 	var shown string
-	_, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{
-		Text: func(d model.TextDelta) error {
-			shown += d.Text
-			var stored string
-			err := h.db.QueryRow(`SELECT COALESCE(group_concat(text, ''), '') FROM (SELECT text FROM deltas ORDER BY seq)`).Scan(&stored)
-			if err != nil {
-				return err
-			}
-			if stored != shown {
-				t.Errorf("when %q was shown, the database held %q", shown, stored)
-			}
-			return nil
-		},
+	evs := takeRun(t, c, func(ev Event) {
+		d, ok := ev.(Text)
+		if !ok {
+			return
+		}
+		shown += d.Delta.Text
+		var stored string
+		err := h.db.QueryRow(`SELECT COALESCE(group_concat(text, ''), '') FROM (SELECT text FROM deltas ORDER BY seq)`).Scan(&stored)
+		// The run goes on as soon as an event is taken, so the database may
+		// hold more than was shown by now, never less.
+		if err != nil || !strings.HasPrefix(stored, shown) {
+			t.Errorf("when %q was shown, the database held %q, %v", shown, stored, err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("Ask: %v", err)
+	if _, ok := end(evs).(RunAnswered); !ok || shown != "Paris" {
+		t.Errorf("shown %q, run ended with %+v; want %q answered", shown, end(evs), "Paris")
 	}
 }
 
-func TestAskUnknownConversation(t *testing.T) {
+func TestOpenUnknownConversation(t *testing.T) {
 	h := open(t, &fakeModel{})
 	id := newID()
 
-	_, err := h.Ask(t.Context(), Question{Conversation: id, Text: "Hello?", Model: "gpt-a"}, Output{})
+	_, err := h.Open(id, "gpt-a")
 	if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), id.String()) {
 		t.Errorf("err = %v, want ErrNotFound naming %s", err, id)
 	}
+	if _, err := h.Open(ID{}, ""); err == nil {
+		t.Error("Open of a new conversation without a model succeeded")
+	}
 }
 
-// An answer that did not finish still ends its run, and the next question
+// An answer that did not finish still ends its run, and the next input
 // sends it back as it was cut off.
-func TestAskKeepsCutOffAnswer(t *testing.T) {
+func TestSendKeepsCutOffAnswer(t *testing.T) {
 	refused := &model.Error{HTTPStatus: 400, Code: "invalid_request"}
 	tests := []struct {
 		name   string
 		reason model.StopReason
 		err    error
+		end    Event
 	}{
-		{name: "error", reason: model.StopError, err: refused},
-		{name: "aborted", reason: model.StopAborted, err: context.Canceled},
+		{name: "error", reason: model.StopError, err: refused, end: RunFailed{Failure: refused.Error()}},
+		{name: "aborted", reason: model.StopAborted, err: context.Canceled, end: RunAborted{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -108,13 +125,11 @@ func TestAskKeepsCutOffAnswer(t *testing.T) {
 			}}
 			h := open(t, m)
 
-			id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{})
-			if !errors.Is(err, tt.err) {
-				t.Fatalf("Ask err = %v, want %v", err, tt.err)
+			id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+			if !reflect.DeepEqual(end(evs), tt.end) {
+				t.Fatalf("run ended with %+v, want %+v", end(evs), tt.end)
 			}
-			if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
-				t.Fatalf("Ask -c after the cut-off answer: %v", err)
-			}
+			ask(t, h, id, "gpt-a", "And Germany?")
 			if got, want := m.requests[1].Messages[1], assistant("gpt-a", tt.reason, model.Text{Text: "Par"}); !reflect.DeepEqual(got, want) {
 				t.Errorf("history holds %+v, want %+v", got, want)
 			}
@@ -122,26 +137,46 @@ func TestAskKeepsCutOffAnswer(t *testing.T) {
 	}
 }
 
-// When the caller cannot show text, the run ends with that error, and the
-// conversation can go on.
-func TestAskStopsWhenOutputFails(t *testing.T) {
+// Closing a conversation during a run leaves the run unfinished, as a crash
+// would. Opening the conversation again goes on with it at once: the attempt
+// that Close cut off failed as interrupted, and the next one follows its
+// backoff.
+func TestCloseLeavesRunUnfinished(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}},
-		{deltas: []model.TextDelta{text(0, "Berlin")}},
+		{deltas: []model.TextDelta{text(0, "Paris")}},
 	}}
 	h := open(t, m)
-	errClosed := errors.New("stdout closed")
+	clock := useClock(h)
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Send("Capital of France?"); err != nil {
+		t.Fatal(err)
+	}
+	for ev := range c.Events() {
+		if _, ok := ev.(Text); ok {
+			break // "Pa" is shown: leave
+		}
+	}
+	closeConv(t, c)
 
-	id, err := h.Ask(t.Context(), Question{Text: "Capital of France?", Model: "gpt-a"}, Output{
-		Text: func(model.TextDelta) error { return errClosed },
-	})
-	if !errors.Is(err, errClosed) {
-		t.Fatalf("Ask err = %v, want the output's error", err)
+	conv, err := h.Read(c.ID())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "And Germany?", Model: "gpt-a"}, Output{}); err != nil {
-		t.Fatalf("Ask -c after the failed output: %v", err)
+	if reason := conv.Runs[0].StopReason; reason != "" {
+		t.Fatalf("after Close the run ended as %q, want it unfinished", reason)
 	}
-	if got, want := m.requests[1].Messages[1], assistant("gpt-a", model.StopError, model.Text{Text: "Pa"}); !reflect.DeepEqual(got, want) {
-		t.Errorf("history holds %+v, want the stored delta only: %+v", got, want)
+
+	evs := resume(t, h, c.ID())
+	want := []Event{AttemptStarted{Turn: 1, Attempt: 2}, Text{text(0, "Paris")}, RunAnswered{}}
+	if !reflect.DeepEqual(evs, want) || len(clock.slept) != 1 {
+		t.Errorf("resumed with %+v after waiting %v,\nwant %+v after one backoff", evs, clock.slept, want)
+	}
+	conv, _ = h.Read(c.ID())
+	if cut := conv.Runs[0].Turns[0].Attempts[0]; !strings.HasPrefix(cut.Failure, "interrupted") {
+		t.Errorf("cut-off attempt = %+v, want it failed as interrupted", cut)
 	}
 }

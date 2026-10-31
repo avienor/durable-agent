@@ -21,7 +21,7 @@ type job struct {
 	number  int // of its run: 1, or more after a crash
 	buf     *tool.Buffer
 	dirty   bool   // buf holds output not yet committed
-	unshown []byte // output not yet given to Output; unbounded, unlike buf
+	unshown []byte // output not yet given to emit; unbounded, unlike buf
 }
 
 // event is what a call's goroutine sends: output it wrote, or its end.
@@ -48,17 +48,19 @@ func (w eventWriter) Write(p []byte) (int, error) {
 // runTools runs the calls of attempt a that have no result, in parallel,
 // and returns when each has one. Only this goroutine commits: the calls'
 // goroutines send it their output and their end. Output is committed every
-// outputEvery and given to out after that commit. Only the bounded part of
-// it is stored, but out gets all of it, as a terminal would.
+// outputEvery and given to emit after that commit. Only the bounded part of
+// it is stored, but emit gets all of it, as a terminal would.
 //
-// When ctx is cancelled or out fails, the run stops: the abort mark is
-// committed first, then the calls are stopped, then one commit gives each
-// call without a result an aborted result and ends the run. A crash at any
-// point in that leaves the mark, and resume finishes the stopping.
-func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, out Output) error {
+// When the user aborts the run, the abort mark is committed first, then the
+// calls are stopped, then one commit gives each call without a result an
+// aborted result and ends the run. A crash at any point in that leaves the
+// mark, and the next Open finishes the stopping. When the conversation is
+// closed, the calls are stopped and nothing more is committed, so the next
+// Open finds them cut off, as after a crash.
+func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, emit func(Event) error) (Event, error) {
 	dir, err := h.workdir(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var jobs []*job
 	for _, c := range a.calls {
@@ -70,35 +72,38 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 			// No intent: nothing runs.
 			res := tool.Result(c.call, tool.Output{}, fmt.Errorf("no tool is named %q", c.call.Name))
 			if err := h.storeResult(r, a.n, c.part, res); err != nil {
-				return err
+				return nil, err
 			}
-			if err := show(out.Result, res); err != nil {
-				return h.abort(r, out, err)
+			if err := emit(CallEnded{Result: res}); err != nil {
+				return nil, err
 			}
 			continue
 		}
 		jobs = append(jobs, &job{callState: c, tool: t, number: len(c.runs) + 1, buf: tool.NewBuffer(t.Keep)})
 	}
 	if len(jobs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	// The intent of every call, in one commit, before any of them runs.
 	if err := h.startToolRuns(r, a.n, jobs); err != nil {
-		return err
+		return nil, err
 	}
 	for _, j := range jobs {
-		if err := show(out.Call, j.call); err != nil {
-			return h.abort(r, out, err)
+		if err := emit(CallStarted{Call: j.call, Execution: j.number}); err != nil {
+			return nil, err
 		}
 	}
-	// A Ctrl-C that came before this point keeps every call from starting.
+	// An abort that came before this point keeps every call from starting.
 	// One that comes later reaches the calls through the loop below.
-	if err := ctx.Err(); err != nil {
-		return h.abort(r, out, err)
+	if ctx.Err() != nil {
+		if closed(ctx) {
+			return nil, errClosed
+		}
+		return h.abort(r, emit)
 	}
 
-	// The calls run under their own context, so that a Ctrl-C reaches them
+	// The calls run under their own context, so that an abort reaches them
 	// only after the abort mark is committed.
 	toolCtx, cancelTools := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelTools()
@@ -114,13 +119,15 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 	tick := time.NewTicker(outputEvery)
 	defer tick.Stop()
 	cancelled := ctx.Done()
-	var stopped, storeErr error // why the run stops; a commit that failed
+	var stopped, storeErr error // why the calls were stopped; a commit that failed
 	stop := func(why error) {
 		if stopped != nil || storeErr != nil {
 			return
 		}
 		stopped, cancelled = why, nil
-		storeErr = h.requestAbort(r) // the mark, before anything stops
+		if !errors.Is(why, errClosed) {
+			storeErr = h.requestAbort(r) // the mark, before anything stops
+		}
 		cancelTools()
 	}
 	fail := func(err error) {
@@ -129,6 +136,8 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 			cancelTools()
 		}
 	}
+	// After a Close or a failed commit, nothing more is committed.
+	frozen := func() bool { return storeErr != nil || errors.Is(stopped, errClosed) }
 
 	for running := len(jobs); running > 0; {
 		select {
@@ -141,25 +150,25 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 				continue
 			}
 			running--
-			if storeErr != nil || (stopped != nil && errors.Is(ev.err, context.Canceled)) {
-				continue // stopped mid-call: finishAbort gives it its result
+			if frozen() || (stopped != nil && errors.Is(ev.err, context.Canceled)) {
+				continue // stopped mid-call: finishAbort or the next Open decides on it
 			}
-			// A call that ended on its own keeps its result, even after a stop.
+			// A call that ended on its own keeps its result, even after an abort.
 			res := tool.Result(j.call, j.buf.Output(), ev.err)
 			if err := h.endToolRun(r, a.n, j, res); err != nil {
 				fail(err)
 				continue
 			}
 			j.result, j.dirty = &res, false
-			err := showOutput(out, j)
+			err := showOutput(emit, j)
 			if err == nil {
-				err = show(out.Result, res)
+				err = emit(CallEnded{Result: res})
 			}
 			if err != nil {
 				stop(err)
 			}
 		case <-tick.C:
-			if storeErr != nil {
+			if frozen() {
 				continue
 			}
 			if err := h.storeOutputs(r, a.n, jobs); err != nil {
@@ -167,64 +176,56 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, ou
 				continue
 			}
 			for _, j := range jobs {
-				if err := showOutput(out, j); err != nil {
+				if err := showOutput(emit, j); err != nil {
 					stop(err)
 				}
 			}
 		case <-cancelled:
-			stop(ctx.Err())
+			stop(context.Cause(ctx))
 		}
 	}
 
-	if storeErr != nil {
-		// The run stays open, as after a crash: resume settles it.
-		return storeErr
-	}
-	if stopped == nil {
-		return nil
+	switch {
+	case storeErr != nil:
+		return nil, storeErr // the run stays open, as after a crash: the next Open settles it
+	case stopped == nil:
+		return nil, nil
+	case errors.Is(stopped, errClosed):
+		return nil, errClosed
 	}
 	// Keep the output that arrived since the last tick in the aborted results.
 	if err := h.storeOutputs(r, a.n, jobs); err != nil {
-		return errors.Join(stopped, err)
+		return nil, err
 	}
-	return h.abort(r, out, stopped)
+	return h.abort(r, emit)
 }
 
-// abort ends r as stopped for why, after its abort mark: every call without
-// a result gets an aborted one, in one commit with the run's end, and out is
-// given those results.
-func (h *Harness) abort(r run, out Output, why error) error {
+// abort ends r as stopped by the user, after its abort mark: every call
+// without a result gets an aborted one, in one commit with the run's end,
+// and emit is given those results.
+func (h *Harness) abort(r run, emit func(Event) error) (Event, error) {
 	if err := h.requestAbort(r); err != nil {
-		return errors.Join(why, err)
+		return nil, err
 	}
 	results, err := h.finishAbort(r)
 	if err != nil {
-		return errors.Join(why, err)
+		return nil, err
 	}
 	for _, res := range results {
-		show(out.Result, res) // the run has ended; an error here changes nothing
+		if err := emit(CallEnded{Result: res}); err != nil {
+			return nil, err
+		}
 	}
-	return fmt.Errorf("answer aborted: %w", why)
+	return RunAborted{}, nil
 }
 
-// show calls f with v if f is set.
-func show[T any](f func(T) error, v T) error {
-	if f == nil {
-		return nil
-	}
-	return f(v)
-}
-
-// showOutput gives out the output of j that arrived before its last commit
+// showOutput gives emit the output of j that arrived before its last commit
 // and has not been shown.
-func showOutput(out Output, j *job) error {
+func showOutput(emit func(Event) error, j *job) error {
 	if j.dirty || len(j.unshown) == 0 {
 		return nil // not committed yet, or nothing new
 	}
 	text := string(j.unshown)
 	j.unshown = j.unshown[:0]
-	if out.Output == nil {
-		return nil
-	}
-	return out.Output(j.call.ID, text)
+	return emit(CallOutput{CallID: j.call.ID, Text: text})
 }

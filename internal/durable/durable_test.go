@@ -151,9 +151,7 @@ func TestOpenUpgrades(t *testing.T) {
 				t.Errorf("old answer = %q, %v; want %q", answer.Text(), ok, "Hello")
 			}
 
-			if _, err := h.Ask(t.Context(), Question{Conversation: pid, Text: "Again?", Model: "gpt-a"}, Output{}); err != nil {
-				t.Fatalf("Ask: %v", err)
-			}
+			ask(t, h, pid, "", "Again?")
 			want := []model.HistoryMessage{
 				model.UserText("Hi?"),
 				assistant("gpt-a", model.Stop, model.Text{Text: "Hello"}),

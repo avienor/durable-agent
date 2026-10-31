@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"slices"
@@ -58,17 +59,17 @@ func TestRunWithTools(t *testing.T) {
 	}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
 
-	var mu sync.Mutex // Output runs on Ask's goroutine; the lock only quiets the race detector's doubts
+	id, evs := ask(t, h, ID{}, "gpt-a", "Say hi there.")
 	var shown []string
-	note := func(s string) { mu.Lock(); shown = append(shown, s); mu.Unlock() }
-	out := Output{
-		Call:   func(c model.ToolCall) error { note("call " + c.ID); return nil },
-		Output: func(id, text string) error { note("output " + id + " " + text); return nil },
-		Result: func(r model.ToolResultMessage) error { note("result " + r.CallID); return nil },
-	}
-	id, err := h.Ask(t.Context(), Question{Text: "Say hi there.", Model: "gpt-a"}, out)
-	if err != nil {
-		t.Fatal(err)
+	for _, ev := range evs {
+		switch ev := ev.(type) {
+		case CallStarted:
+			shown = append(shown, fmt.Sprintf("call %s %d", ev.Call.ID, ev.Execution))
+		case CallOutput:
+			shown = append(shown, "output "+ev.CallID+" "+ev.Text)
+		case CallEnded:
+			shown = append(shown, "result "+ev.Result.CallID)
+		}
 	}
 
 	want := []model.HistoryMessage{
@@ -87,7 +88,7 @@ func TestRunWithTools(t *testing.T) {
 	}
 	// Each call is shown before its output, and its output before its result.
 	for _, c := range []string{"c1", "c2"} {
-		call := slices.Index(shown, "call "+c)
+		call := slices.Index(shown, "call "+c+" 1")
 		output := slices.IndexFunc(shown, func(s string) bool { return strings.HasPrefix(s, "output "+c) })
 		result := slices.Index(shown, "result "+c)
 		if call < 0 || output < call || result < output {
@@ -123,12 +124,13 @@ func TestOutputShownInFullStoredBounded(t *testing.T) {
 	}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{loud}})
 
+	_, evs := ask(t, h, ID{}, "gpt-a", "Be loud.")
 	var shown strings.Builder
-	out := Output{Output: func(_, text string) error { shown.WriteString(text); return nil }}
-	if _, err := h.Ask(t.Context(), Question{Text: "Be loud.", Model: "gpt-a"}, out); err != nil {
-		t.Fatal(err)
+	for _, ev := range evs {
+		if o, ok := ev.(CallOutput); ok {
+			shown.WriteString(o.Text)
+		}
 	}
-
 	if shown.String() != printed {
 		t.Errorf("shown %d bytes, want all %d printed", shown.Len(), len(printed))
 	}
@@ -162,10 +164,12 @@ func TestParallelCallsKeepCallOrder(t *testing.T) {
 	}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{slow, fast}})
 
+	_, evs := ask(t, h, ID{}, "gpt-a", "Go.")
 	var finished []string
-	out := Output{Result: func(r model.ToolResultMessage) error { finished = append(finished, r.CallID); return nil }}
-	if _, err := h.Ask(t.Context(), Question{Text: "Go.", Model: "gpt-a"}, out); err != nil {
-		t.Fatal(err)
+	for _, ev := range evs {
+		if e, ok := ev.(CallEnded); ok {
+			finished = append(finished, e.Result.CallID)
+		}
 	}
 	if !slices.Equal(finished, []string{"c2", "c1"}) {
 		t.Errorf("results shown in order %v, want c2 to finish first", finished)
@@ -185,9 +189,7 @@ func TestCallToUnknownTool(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Sorry.")}},
 	}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
-	if _, err := h.Ask(t.Context(), Question{Text: "Go.", Model: "gpt-a"}, Output{}); err != nil {
-		t.Fatal(err)
-	}
+	ask(t, h, ID{}, "gpt-a", "Go.")
 	res := m.requests[1].Messages[2].(model.ToolResultMessage)
 	if !res.IsError || !strings.Contains(res.Text, `no tool is named "nope"`) {
 		t.Errorf("result = %+v, want an error naming the tool", res)
@@ -200,9 +202,9 @@ func TestTurnLimit(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{again, again, again}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}, MaxTurns: 2})
 
-	id, err := h.Ask(t.Context(), Question{Text: "Loop.", Model: "gpt-a"}, Output{})
-	if err == nil || !strings.Contains(err.Error(), "stopped after 2 turns") {
-		t.Fatalf("Ask err = %v, want the turn limit", err)
+	id, evs := ask(t, h, ID{}, "gpt-a", "Loop.")
+	if want := (RunFailed{Failure: "stopped after 2 turns, the run's limit"}); end(evs) != want {
+		t.Fatalf("run ended with %+v, want %+v", end(evs), want)
 	}
 	if len(m.requests) != 2 {
 		t.Errorf("sent %d requests, want 2", len(m.requests))
@@ -213,16 +215,14 @@ func TestTurnLimit(t *testing.T) {
 	}
 }
 
-// Ctrl-C during a call stops it. It gets an aborted result holding the output
+// Abort during a call stops it. It gets an aborted result holding the output
 // committed before, a call that had already finished keeps its result, and
-// the run ends as aborted: resume finds nothing, and the next question sends
-// both results as history.
+// the run ends as aborted. The conversation stays open: the next input
+// starts a run that sends both results as history.
 func TestAbortDuringCall(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	var h *Harness
 	stopped, marked := false, false
-	pressed := make(chan struct{}) // closed at the Ctrl-C
+	pressed := make(chan struct{}) // closed at the abort
 	checked := make(chan struct{}) // closed once the stopped call looked for the mark
 	hang := fakeTool("hang", tool.Unsafe, func(ctx context.Context, _ string, out io.Writer) error {
 		io.WriteString(out, "partial\n")
@@ -238,9 +238,9 @@ func TestAbortDuringCall(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "ok")}},
 	}}
 	h = openWith(t, m, Config{Tools: []tool.Tool{echo, hang}})
-	// The first commit after the Ctrl-C, the abort mark's, waits a moment
-	// for the call to look. If the call were stopped first, it would look
-	// before the mark is committed, and see none.
+	// The first commit after the abort, the abort mark's, waits a moment for
+	// the call to look. If the call were stopped first, it would look before
+	// the mark is committed, and see none.
 	var wait sync.Once
 	now := h.now
 	h.now = func() time.Time {
@@ -257,21 +257,34 @@ func TestAbortDuringCall(t *testing.T) {
 		return now()
 	}
 
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	if _, err := c.Send("Go."); err != nil {
+		t.Fatal(err)
+	}
 	var press sync.Once
 	var shown []model.ToolResultMessage
-	out := Output{
-		Output: func(id, text string) error {
-			if id == "c2" {
-				// The output is committed: now press Ctrl-C.
-				press.Do(func() { cancel(); close(pressed) })
+	evs := takeRun(t, c, func(ev Event) {
+		switch ev := ev.(type) {
+		case CallOutput:
+			if ev.CallID == "c2" {
+				// The output is committed: now abort.
+				press.Do(func() {
+					close(pressed)
+					if err := c.Abort(); err != nil {
+						t.Errorf("Abort: %v", err)
+					}
+				})
 			}
-			return nil
-		},
-		Result: func(r model.ToolResultMessage) error { shown = append(shown, r); return nil },
-	}
-	id, err := h.Ask(ctx, Question{Text: "Go.", Model: "gpt-a"}, out)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Ask err = %v, want it aborted", err)
+		case CallEnded:
+			shown = append(shown, ev.Result)
+		}
+	})
+	if end(evs) != (RunAborted{}) {
+		t.Fatalf("run ended with %+v, want it aborted", end(evs))
 	}
 	if !stopped || !marked {
 		t.Errorf("hanging call stopped: %v, abort mark committed before: %v; want both", stopped, marked)
@@ -279,12 +292,12 @@ func TestAbortDuringCall(t *testing.T) {
 	if i := slices.IndexFunc(shown, func(r model.ToolResultMessage) bool { return r.CallID == "c2" }); i < 0 || !strings.Contains(shown[i].Text, "aborted") {
 		t.Errorf("results shown: %+v; want the stopped call's aborted result among them", shown)
 	}
-	if found, err := h.Resume(t.Context(), id, Output{}); found || err != nil {
-		t.Errorf("Resume = %v, %v; want nothing to resume", found, err)
-	}
 
-	if _, err := h.Ask(t.Context(), Question{Conversation: id, Text: "Again.", Model: "gpt-a"}, Output{}); err != nil {
-		t.Fatal(err)
+	if _, err := c.Send("Again."); err != nil {
+		t.Fatalf("Send after the abort: %v", err)
+	}
+	if evs := takeRun(t, c, nil); end(evs) != (RunAnswered{}) {
+		t.Fatalf("run after the abort ended with %+v", end(evs))
 	}
 	history := m.requests[1].Messages
 	done, aborted := history[2].(model.ToolResultMessage), history[3].(model.ToolResultMessage)
@@ -296,27 +309,69 @@ func TestAbortDuringCall(t *testing.T) {
 	}
 }
 
-// Ctrl-C after a call's intent is committed but before it starts, here while
-// the call is shown, keeps it from starting: it gets an aborted result.
+// An abort after a call's intent is committed but before it starts, here
+// while the call waits to be shown, keeps it from starting: it gets an
+// aborted result.
 func TestAbortBeforeCallStarts(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	ran := false
 	write := fakeTool("write", tool.Unsafe, func(context.Context, string, io.Writer) error { ran = true; return nil })
 	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "write", "{}")}}}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{write}})
-
-	out := Output{Call: func(model.ToolCall) error { cancel(); return nil }}
-	id, err := h.Ask(ctx, Question{Text: "Go.", Model: "gpt-a"}, out)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("Ask err = %v, want it aborted", err)
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	if _, err := c.Send("Go."); err != nil {
+		t.Fatal(err)
+	}
+	for ev := range c.Events() {
+		if _, ok := ev.(AttemptStarted); ok {
+			break
+		}
+	}
+	// The run commits the call's intent, then waits for CallStarted to be
+	// taken, which it is only after the abort.
+	deadline := time.Now().Add(5 * time.Second)
+	for intents := 0; intents == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the call's intent was never committed")
+		}
+		h.db.QueryRow(`SELECT count(*) FROM tool_runs`).Scan(&intents)
+	}
+	if err := c.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	if evs := takeRun(t, c, nil); end(evs) != (RunAborted{}) {
+		t.Fatalf("run ended with %+v, want it aborted", end(evs))
 	}
 	if ran {
-		t.Error("the call ran after the Ctrl-C")
+		t.Error("the call ran after the abort")
 	}
-	conv, _ := h.Read(id)
+	conv, _ := h.Read(c.ID())
 	if res := conv.Runs[0].Turns[0].Calls[0].Result; res == nil || !strings.Contains(res.Text, "aborted") {
 		t.Errorf("result = %+v, want aborted", res)
+	}
+}
+
+// Abort with no run going on does nothing, and the conversation takes the
+// next input.
+func TestAbortWithNoRun(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris")}}}}
+	h := open(t, m)
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	if err := c.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Send("Capital of France?"); err != nil {
+		t.Fatal(err)
+	}
+	if evs := takeRun(t, c, nil); end(evs) != (RunAnswered{}) {
+		t.Errorf("run ended with %+v, want it answered", end(evs))
 	}
 }
 
@@ -331,7 +386,7 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, r := cutOff(t, h, "t", tool.Safe, 1)
-	if err := h.recover(r); err != nil { // lets the call run again; then the crash
+	if _, err := h.recover(r); err != nil { // lets the call run again; then the crash
 		t.Fatal(err)
 	}
 	h.Close()
@@ -344,9 +399,7 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	if found, err := h.Resume(t.Context(), id, Output{}); !found || err != nil {
-		t.Fatalf("Resume = %v, %v", found, err)
-	}
+	resume(t, h, id)
 	res := m.requests[0].Messages[2].(model.ToolResultMessage)
 	if ran || !strings.Contains(res.Text, "interrupted") {
 		t.Errorf("ran = %v, result = %+v; want no run and interrupted", ran, res)
@@ -360,7 +413,7 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int) (ID, run) {
 	t.Helper()
 	id := newID()
-	r, err := h.accept(id, true, Question{Text: "Go.", Model: "gpt-a"})
+	r, _, err := h.accept(id, "Go.", "gpt-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +423,7 @@ func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int)
 	}
 	for n := 1; n <= runs; n++ {
 		if n > 1 {
-			if err := h.recover(r); err != nil { // the crash before this run
+			if _, err := h.recover(r); err != nil { // the crash before this run
 				t.Fatal(err)
 			}
 		}
@@ -413,15 +466,13 @@ func TestResumeCutOffCall(t *testing.T) {
 			h := openWith(t, m, Config{Tools: []tool.Tool{current}})
 			id, _ := cutOff(t, h, "t", tt.stored, 1)
 
-			if found, err := h.Resume(t.Context(), id, Output{}); !found || err != nil {
-				t.Fatalf("Resume = %v, %v", found, err)
-			}
+			evs := resume(t, h, id)
 			res := m.requests[0].Messages[2].(model.ToolResultMessage)
 			if ran != tt.runs {
 				t.Errorf("ran again = %v, want %v", ran, tt.runs)
 			}
-			if tt.runs && (res.Text != "again\n" || res.IsError) {
-				t.Errorf("result = %+v, want the new run's output", res)
+			if tt.runs && (res.Text != "again\n" || res.IsError || evs[0] != Event(CallStarted{Call: callTo("c1", "t", "{}"), Execution: 2})) {
+				t.Errorf("result = %+v after events %+v, want the second execution's output", res, evs)
 			}
 			if !tt.runs && (!res.IsError || !strings.Contains(res.Text, "before") || !strings.Contains(res.Text, "interrupted")) {
 				t.Errorf("result = %+v, want interrupted with the output from before the crash", res)
@@ -438,18 +489,16 @@ func TestResumeGivesUpOnACallThatKeepsCrashing(t *testing.T) {
 	h := openWith(t, m, Config{Tools: []tool.Tool{safe}})
 	id, _ := cutOff(t, h, "t", tool.Safe, maxAttempts)
 
-	if found, err := h.Resume(t.Context(), id, Output{}); !found || err != nil {
-		t.Fatalf("Resume = %v, %v", found, err)
-	}
+	resume(t, h, id)
 	res := m.requests[0].Messages[2].(model.ToolResultMessage)
 	if ran || !res.IsError || !strings.Contains(res.Text, "5 times") {
 		t.Errorf("ran = %v, result = %+v; want no run and an error naming the 5 crashes", ran, res)
 	}
 }
 
-// A crash after Ctrl-C committed the abort mark, but before the run ended,
-// is not taken for a crash in the tool: resume ends the run as aborted and
-// asks the model nothing.
+// A crash after an abort committed its mark, but before the run ended, is
+// not taken for a crash in the tool: resume ends the run as aborted and asks
+// the model nothing.
 func TestResumeFinishesAnAbortCutOffByACrash(t *testing.T) {
 	m := &fakeModel{}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
@@ -458,9 +507,8 @@ func TestResumeFinishesAnAbortCutOffByACrash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	found, err := h.Resume(t.Context(), id, Output{})
-	if !found || !errors.Is(err, context.Canceled) {
-		t.Fatalf("Resume = %v, %v; want the abort finished", found, err)
+	if evs := resume(t, h, id); end(evs) != (RunAborted{}) {
+		t.Fatalf("resume ended with %+v, want the abort finished", end(evs))
 	}
 	if len(m.requests) != 0 {
 		t.Errorf("the model was asked %d times, want none", len(m.requests))
