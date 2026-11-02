@@ -882,7 +882,10 @@ func (h *Harness) Read(id ID) (Conversation, error) {
 		}
 		out := Run{Model: sr.model, StopReason: sr.reason, Failure: sr.failure}
 		for _, in := range ins {
-			if in.state == inputDropped {
+			switch in.state {
+			case inputWaiting:
+				out.Waiting = append(out.Waiting, model.UserText(in.text))
+			case inputDropped:
 				out.Dropped = append(out.Dropped, model.UserText(in.text))
 			}
 		}

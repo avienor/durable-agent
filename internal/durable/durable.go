@@ -142,6 +142,7 @@ type Run struct {
 	StopReason model.StopReason // empty while the run is unfinished
 	Failure    string           // why it ended with error, when no attempt says
 	Turns      []Turn
+	Waiting    []model.Message // inputs stored but not yet joined, while the run is unfinished
 	Dropped    []model.Message // inputs never sent: the run ended without an answer before they joined
 }
 

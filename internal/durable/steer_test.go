@@ -75,6 +75,13 @@ func TestSteerDuringCall(t *testing.T) {
 		case CallStarted:
 			send(t, c, "Use pnpm.")
 		case InputQueued:
+			conv, err := h.Read(c.ID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []model.Message{model.UserText("Use pnpm.")}; !reflect.DeepEqual(conv.Runs[0].Waiting, want) {
+				t.Errorf("Read while the steer waits: Waiting = %+v, want %+v", conv.Runs[0].Waiting, want)
+			}
 			close(release) // the call ends only once the steer has been reported
 		}
 	})
@@ -101,9 +108,9 @@ func TestSteerDuringCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(conv.Runs) != 1 || len(conv.Runs[0].Turns) != 2 ||
+	if len(conv.Runs) != 1 || len(conv.Runs[0].Turns) != 2 || len(conv.Runs[0].Waiting) != 0 ||
 		!reflect.DeepEqual(conv.Runs[0].Turns[1].Inputs, []model.Message{model.UserText("Use pnpm.")}) {
-		t.Errorf("Read = %+v; want one run whose second turn has the steer", conv.Runs)
+		t.Errorf("Read = %+v; want one run whose second turn has the steer, and nothing waiting", conv.Runs)
 	}
 }
 

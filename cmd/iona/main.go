@@ -401,7 +401,8 @@ func closeConv(c *durable.Conv, err *error) {
 }
 
 // show prints a conversation: each input where it joined, the attempts that
-// failed, the answer, and the inputs that were never sent.
+// failed, the answer, the inputs still waiting, and those that were never
+// sent.
 func show(arg string) error {
 	id, err := durable.ParseID(arg)
 	if err != nil {
@@ -441,6 +442,9 @@ func show(arg string) error {
 		}
 		if !ok {
 			fmt.Printf("assistant: unfinished; run iona resume %s\n", id)
+			for _, in := range r.Waiting {
+				fmt.Printf("  waiting: %s\n", in.Text())
+			}
 			continue
 		}
 		fmt.Printf("assistant (%s, %s): %s\n", answer.Model, answer.StopReason, answer.Text())
