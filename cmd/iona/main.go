@@ -130,8 +130,7 @@ func models(ctx context.Context) error {
 
 // ask asks a question in a new conversation, or with -c in an existing one,
 // and prints the answer as it streams in. Text that arrived stays printed
-// whatever stops the answer; the error then says why it stopped. A run that
-// was cut off in the conversation goes on first, and the question follows.
+// whatever stops the answer; the error then says why it stopped.
 func ask(ctx context.Context, args []string) (err error) {
 	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the error returned below says it once
@@ -161,17 +160,23 @@ func ask(ctx context.Context, args []string) (err error) {
 	defer closeConv(c, &err)
 
 	fmt.Fprintln(os.Stderr, "conversation", c.ID())
+	return askIn(ctx, h, c, question)
+}
+
+// askIn sends question in c as a run of its own and prints that run. Runs
+// that were cut off go on first. If one ends without an answer, the question
+// is not sent, as an input waiting on such a run is not.
+func askIn(ctx context.Context, h *durable.Harness, c *durable.Conv, question string) error {
 	var p printer
 	if c.Resumed() {
-		if err := follow(ctx, c, &p, durable.InputID{}); err != nil {
-			return err
+		if err := finish(ctx, h, c, &p); err != nil {
+			return fmt.Errorf("question not sent: %w", err)
 		}
 	}
-	in, err := c.Send(question)
-	if err != nil {
+	if _, err := c.Send(question); err != nil {
 		return err
 	}
-	return follow(ctx, c, &p, in)
+	return follow(ctx, c, &p)
 }
 
 // chat keeps a conversation open, a new one or with -c an existing one,
@@ -266,17 +271,26 @@ func leave(h *durable.Harness, c *durable.Conv, printed <-chan error) error {
 	if err := <-printed; err != nil {
 		return err
 	}
-	conv, err := h.Read(c.ID())
-	if errors.Is(err, durable.ErrNotFound) {
-		return nil // left before the first line: nothing was stored
-	}
+	open, err := runGoesOn(h, c.ID())
 	if err != nil {
 		return err
 	}
-	if last := conv.Runs[len(conv.Runs)-1]; last.StopReason == "" {
+	if open {
 		fmt.Fprintf(os.Stderr, "the run is unfinished; iona chat -c %s goes on with it\n", c.ID())
 	}
 	return nil
+}
+
+// runGoesOn reports whether the conversation's last run has not ended.
+func runGoesOn(h *durable.Harness, id durable.ID) (bool, error) {
+	conv, err := h.Read(id)
+	if errors.Is(err, durable.ErrNotFound) {
+		return false, nil // left before the first line: nothing was stored
+	}
+	if err != nil {
+		return false, err
+	}
+	return conv.Runs[len(conv.Runs)-1].StopReason == "", nil
 }
 
 // readLines sends each line of r, without its newline, and closes the
@@ -336,41 +350,41 @@ func resume(ctx context.Context, arg string) (err error) {
 	}
 	fmt.Fprintln(os.Stderr, "conversation", id)
 	var p printer
-	return follow(ctx, c, &p, durable.InputID{})
+	return finish(ctx, h, c, &p)
 }
 
-// follow prints c's events until the run that input in joined ends, or the
-// first run for the zero InputID, and returns why it ended, unless the model
-// answered. Runs before it are printed too: an input that waited from an
-// earlier process may start one before in joins. When in is dropped instead,
-// follow returns at the end of the run it waited on, with why that run
-// ended. Ctrl-C aborts the run going on.
-func follow(ctx context.Context, c *durable.Conv, p *printer, in durable.InputID) error {
+// finish prints c's runs until none goes on. A run's answer can start the
+// next run with the inputs that waited on it, in the commit that ends it, so
+// the store says whether another run follows. It stops at the first run that
+// ends without an answer, which starts no other, and returns why it ended.
+func finish(ctx context.Context, h *durable.Harness, c *durable.Conv, p *printer) error {
+	for {
+		if err := follow(ctx, c, p); err != nil {
+			return err
+		}
+		open, err := runGoesOn(h, c.ID())
+		if err != nil || !open {
+			return err
+		}
+	}
+}
+
+// follow prints c's events until a run ends, and returns why it ended, unless
+// the model answered. Ctrl-C aborts the run going on.
+func follow(ctx context.Context, c *durable.Conv, p *printer) error {
 	stop := context.AfterFunc(ctx, func() {
 		if err := c.Abort(); err != nil {
 			fmt.Fprintln(os.Stderr, "iona: abort:", err)
 		}
 	})
 	defer stop()
-	joined, dropped := in == durable.InputID{}, false
 	for ev := range c.Events() {
 		if err := p.print(ev); err != nil {
 			return err // closing leaves the run unfinished, to go on with later
 		}
-		switch ev := ev.(type) {
-		case durable.InputJoined:
-			joined = joined || ev.Input == in
-		case durable.InputDropped:
-			dropped = dropped || ev.Input == in
+		switch ev.(type) {
 		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
-			if dropped {
-				// The core drops inputs only from a run that ends without an
-				// answer, so runErr is not nil here.
-				return fmt.Errorf("question not sent, the run before it ended without an answer: %w", runErr(ev))
-			}
-			if joined {
-				return runErr(ev)
-			}
+			return runErr(ev)
 		}
 	}
 	return c.Close() // the events ended before the run did: Close says why

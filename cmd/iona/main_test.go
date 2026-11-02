@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,12 +31,12 @@ func (s *scripted) Turn(ctx context.Context, req model.Request, onText func(mode
 	return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{model.Text{Text: "ok"}}}, nil
 }
 
-// When the question of iona ask -c waits on a run that fails, ask says why
-// the run failed, not only that the question was not sent.
-func TestAskSaysWhyQuestionWasDropped(t *testing.T) {
+// cutOff leaves a new conversation as a killed iona chat would: a run
+// unfinished with an input waiting on it. It opens the conversation again
+// with a model that gives replies.
+func cutOff(t *testing.T, replies ...error) (*durable.Harness, *durable.Conv) {
+	t.Helper()
 	dir := t.TempDir()
-
-	// An earlier process leaves a run unfinished with an input waiting on it.
 	h, err := durable.Open(dir, &scripted{}, durable.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -55,28 +56,72 @@ func TestAskSaysWhyQuestionWasDropped(t *testing.T) {
 	}
 	h.Close()
 
-	// iona ask -c finishes that run, whose answer starts the next run with
-	// the waiting input; the question waits on it, and it fails.
-	h, err = durable.Open(dir, &scripted{replies: []error{nil, fmt.Errorf("%w", model.ErrUsageLimit)}}, durable.Config{})
+	h, err = durable.Open(dir, &scripted{replies: replies}, durable.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer h.Close()
+	t.Cleanup(func() { h.Close() })
 	c, err = h.Open(id, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
-	var p printer
-	if err := follow(t.Context(), c, &p, durable.InputID{}); err != nil {
-		t.Fatalf("follow the resumed run: %v", err)
-	}
-	in, err := c.Send("question")
+	t.Cleanup(func() { c.Close() })
+	return h, c
+}
+
+// firstInputs returns the input each stored run started with, and whether
+// its last run has ended.
+func firstInputs(t *testing.T, h *durable.Harness, id durable.ID) ([]string, bool) {
+	t.Helper()
+	conv, err := h.Read(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = follow(t.Context(), c, &p, in)
-	if err == nil || !strings.Contains(err.Error(), model.ErrUsageLimit.Error()) || !strings.Contains(err.Error(), usageURL) {
-		t.Errorf("follow = %v, want the usage limit and %s", err, usageURL)
+	var texts []string
+	for _, r := range conv.Runs {
+		texts = append(texts, r.Turns[0].Inputs[0].Text())
+	}
+	return texts, conv.Runs[len(conv.Runs)-1].StopReason != ""
+}
+
+// iona resume goes on until no run does, so the run that a waiting input
+// starts when the cut-off run answers is answered too.
+func TestResumeFinishesTheRunAnInputStarts(t *testing.T) {
+	h, c := cutOff(t, nil, nil)
+	var p printer
+	if err := finish(t.Context(), h, c, &p); err != nil {
+		t.Fatalf("finish: %v", err)
+	}
+	got, ended := firstInputs(t, h, c.ID())
+	if want := []string{"first", "waits"}; !slices.Equal(got, want) || !ended {
+		t.Errorf("runs start with %q, last ended: %v; want %q, ended", got, ended, want)
+	}
+}
+
+// iona ask -c finishes the runs already in the conversation, so the question
+// always starts a run of its own.
+func TestAskQuestionGetsItsOwnRun(t *testing.T) {
+	h, c := cutOff(t, nil, nil, nil)
+	if err := askIn(t.Context(), h, c, "question"); err != nil {
+		t.Fatalf("askIn: %v", err)
+	}
+	got, ended := firstInputs(t, h, c.ID())
+	if want := []string{"first", "waits", "question"}; !slices.Equal(got, want) || !ended {
+		t.Errorf("runs start with %q, last ended: %v; want %q, ended", got, ended, want)
+	}
+}
+
+// When a run before the question ends without an answer, iona ask -c does not
+// send the question, says so, and says why the run ended.
+func TestAskSaysQuestionWasNotSent(t *testing.T) {
+	h, c := cutOff(t, nil, fmt.Errorf("%w", model.ErrUsageLimit))
+	err := askIn(t.Context(), h, c, "question")
+	if err == nil || !strings.Contains(err.Error(), "question not sent") ||
+		!strings.Contains(err.Error(), model.ErrUsageLimit.Error()) || !strings.Contains(err.Error(), usageURL) {
+		t.Errorf("askIn = %v, want that the question was not sent, the usage limit and %s", err, usageURL)
+	}
+	got, _ := firstInputs(t, h, c.ID())
+	if want := []string{"first", "waits"}; !slices.Equal(got, want) {
+		t.Errorf("runs start with %q, want %q: the question must not be stored", got, want)
 	}
 }
