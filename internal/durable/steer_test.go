@@ -173,6 +173,7 @@ func TestSteerWhileAnswering(t *testing.T) {
 		AttemptStarted{Turn: 1, Attempt: 1},
 		Text{Delta: text(0, "Pa")},
 		Text{Delta: text(0, "ris")},
+		InputQueued{Input: InputID{2}, Text: "And Spain?"},
 		RunAnswered{},
 		InputJoined{InputID{2}},
 		AttemptStarted{Turn: 1, Attempt: 1},
@@ -274,7 +275,8 @@ func TestFailureDropsWaitingInputs(t *testing.T) {
 			send(t, c, "And Spain?")
 		}
 	})
-	checkEvents(t, evs[len(evs)-2:], []Event{
+	checkEvents(t, evs[len(evs)-3:], []Event{
+		InputQueued{Input: InputID{2}, Text: "And Spain?"},
 		InputDropped{InputID{2}},
 		RunFailed{Failure: "bad request", Kind: FailureOther},
 	})

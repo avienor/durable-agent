@@ -157,6 +157,12 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 			if closed(ctx) {
 				return nil, errClosed // the attempt stays open, and the next Open fails it as interrupted
 			}
+			// While the model wrote, this goroutine could not report an input
+			// sent then. If this attempt ends the run, the input stops waiting
+			// in the commit below, so this is the last chance to say so.
+			if qerr := h.reportQueued(r, f); qerr != nil {
+				return nil, qerr
+			}
 			at, _ := h.retryAt(st.nth, msg, err)
 			ended, serr := h.endAttempt(r, st.n, msg, err, at, f.model)
 			if serr != nil {
