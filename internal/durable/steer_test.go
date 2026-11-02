@@ -351,6 +351,13 @@ func TestSteerDuringBackoff(t *testing.T) {
 		if woken {
 			return false, nil
 		}
+		// The Send that started the run left a signal if nothing took it yet.
+		// The run cannot get here before that Send returns: it waits for the
+		// test to take its first event.
+		select {
+		case <-wake:
+		default:
+		}
 		close(sleeping)
 		woke, err := sleep(ctx, time.Hour, wake)
 		woken = woke
