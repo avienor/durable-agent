@@ -210,7 +210,7 @@ func crashResume(t *testing.T, h *Harness, id ID) {
 		t.Fatalf("openRun = %v, %v; want the unfinished run", found, err)
 	}
 	crash(t, func() {
-		if end, err := h.recover(r, quiet().emit); end == nil && err == nil {
+		if end, err := h.recover(r, quiet()); end == nil && err == nil {
 			h.drive(t.Context(), id, r, quiet())
 		}
 	})

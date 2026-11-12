@@ -415,7 +415,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 			}
 			if !answers {
 				msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}}
-				if _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a"); err != nil {
+				if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a"); err != nil {
 					t.Fatal(err)
 				}
 				if err := h.storeResult(r, 1, 0, tool.Result(call, tool.Output{}, nil)); err != nil {
@@ -432,7 +432,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 			}
 			if answers {
 				answer := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop}
-				if _, err := h.endAttempt(r, 1, answer, nil, time.Time{}, "gpt-a"); err != nil {
+				if _, _, err := h.endAttempt(r, 1, answer, nil, time.Time{}, "gpt-a"); err != nil {
 					t.Fatal(err)
 				}
 			} else {

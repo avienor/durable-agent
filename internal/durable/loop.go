@@ -157,16 +157,13 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 			if closed(ctx) {
 				return nil, errClosed // the attempt stays open, and the next Open fails it as interrupted
 			}
-			// While the model wrote, this goroutine could not report an input
-			// sent then. If this attempt ends the run, the input stops waiting
-			// in the commit below, so this is the last chance to say so.
-			if qerr := h.reportQueued(r, f); qerr != nil {
-				return nil, qerr
-			}
 			at, _ := h.retryAt(st.nth, msg, err)
-			ended, serr := h.endAttempt(r, st.n, msg, err, at, f.model)
+			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model)
 			if serr != nil {
 				return nil, errors.Join(err, serr)
+			}
+			if qerr := f.queue(settled); qerr != nil {
+				return nil, qerr
 			}
 			if ended {
 				return ending(msg, err), nil
@@ -188,12 +185,16 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 			}
 		case limitReached:
 			failure := fmt.Errorf("stopped after %d turns, the run's limit", st.turns)
-			if err := h.endRun(r, model.StopError, failure.Error()); err != nil {
+			settled, err := h.endRun(r, model.StopError, failure.Error())
+			if err != nil {
+				return nil, err
+			}
+			if err := f.queue(settled); err != nil {
 				return nil, err
 			}
 			return failed(failure), nil
 		case finishAbort:
-			return h.abort(r, f.emit)
+			return h.abort(r, f)
 		default:
 			return nil, fmt.Errorf("unknown step %T", st)
 		}
@@ -227,7 +228,11 @@ func (h *Harness) retry(ctx context.Context, r run, n int, at time.Time, f *fron
 		case closed(ctx):
 			return nil, errClosed
 		case err != nil:
-			if err := h.endRun(r, model.StopAborted, ""); err != nil {
+			settled, err := h.endRun(r, model.StopAborted, "")
+			if err != nil {
+				return nil, err
+			}
+			if err := f.queue(settled); err != nil {
 				return nil, err
 			}
 			return RunAborted{}, nil

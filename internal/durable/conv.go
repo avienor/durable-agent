@@ -235,7 +235,7 @@ func (c *Conv) goOn(r run, resumed bool) error {
 	var end Event
 	var err error
 	if resumed {
-		end, err = c.h.recover(r, f.emit)
+		end, err = c.h.recover(r, f)
 	} else {
 		err = c.h.reportJoined(r, 0, f.emit)
 	}
@@ -276,13 +276,27 @@ type frontend struct {
 // reportQueued gives f an InputQueued for each input waiting on r that it
 // has not been given one for.
 func (h *Harness) reportQueued(r run, f *frontend) error {
-	return h.reportInputs(r, f.emit, func(in input) Event {
+	ins, err := h.inputs(r.id)
+	if err != nil {
+		return err
+	}
+	return f.queue(ins)
+}
+
+// queue gives f an InputQueued for each waiting input in ins that it has not
+// been given one for. A commit that settles inputs returns them as they
+// waited, so f hears of one sent after its last read and before that commit.
+func (f *frontend) queue(ins []input) error {
+	for _, in := range ins {
 		if in.state != inputWaiting || in.id <= f.queued {
-			return nil
+			continue
 		}
 		f.queued = in.id
-		return InputQueued{Input: InputID{in.id}, Text: in.text}
-	})
+		if err := f.emit(InputQueued{Input: InputID{in.id}, Text: in.text}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // reportJoined gives emit an InputJoined for each input of r that joined

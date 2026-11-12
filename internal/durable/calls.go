@@ -101,7 +101,7 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, f 
 		if closed(ctx) {
 			return nil, errClosed
 		}
-		return h.abort(r, emit)
+		return h.abort(r, f)
 	}
 
 	// The calls stop as soon as ctx is cancelled, even while this goroutine
@@ -209,22 +209,25 @@ func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, f 
 	if err := h.storeOutputs(r, a.n, jobs); err != nil {
 		return nil, err
 	}
-	return h.abort(r, emit)
+	return h.abort(r, f)
 }
 
 // abort ends r as stopped by the user, after its abort mark: every call
 // without a result gets an aborted one, in one commit with the run's end,
-// and emit is given those results.
-func (h *Harness) abort(r run, emit func(Event) error) (Event, error) {
+// and f is given the inputs that waited on r and those results.
+func (h *Harness) abort(r run, f *frontend) (Event, error) {
 	if err := h.requestAbort(r); err != nil {
 		return nil, err
 	}
-	results, err := h.finishAbort(r)
+	results, settled, err := h.finishAbort(r)
 	if err != nil {
 		return nil, err
 	}
+	if err := f.queue(settled); err != nil {
+		return nil, err
+	}
 	for _, res := range results {
-		if err := emit(CallEnded{Result: res}); err != nil {
+		if err := f.emit(CallEnded{Result: res}); err != nil {
 			return nil, err
 		}
 	}

@@ -386,7 +386,7 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, r := cutOff(t, h, "t", tool.Safe, 1)
-	if _, err := h.recover(r, quiet().emit); err != nil { // lets the call run again; then the crash
+	if _, err := h.recover(r, quiet()); err != nil { // lets the call run again; then the crash
 		t.Fatal(err)
 	}
 	h.Close()
@@ -418,12 +418,12 @@ func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int)
 		t.Fatal(err)
 	}
 	msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{callTo("c1", name, "{}")}}
-	if _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a"); err != nil {
+	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a"); err != nil {
 		t.Fatal(err)
 	}
 	for n := 1; n <= runs; n++ {
 		if n > 1 {
-			if _, err := h.recover(r, quiet().emit); err != nil { // the crash before this run
+			if _, err := h.recover(r, quiet()); err != nil { // the crash before this run
 				t.Fatal(err)
 			}
 		}
