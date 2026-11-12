@@ -504,3 +504,34 @@ func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
 		t.Errorf("sent %d requests, want only the first run's", len(m.requests))
 	}
 }
+
+// An input sent after the run last read its inputs, but before the answer
+// that ends the run commits, is still reported as queued before it starts
+// the next run.
+func TestSteerJustBeforeAnswerCommitsIsQueued(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Paris")}},
+		{deltas: []model.TextDelta{text(0, "Madrid")}},
+	}}
+	h := open(t, m)
+	// The first Send calls h.now twice. The third call is the answer's,
+	// before its commit.
+	paused, release := pauseNow(h, 3)
+	c := openConv(t, h, "Capital of France?")
+	evs := []Event{<-c.Events(), <-c.Events(), <-c.Events()}
+	<-paused
+	send(t, c, "And Spain?")
+	close(release)
+	evs = append(evs, takeRun(t, c, nil)...)
+	checkEvents(t, append(evs, takeRun(t, c, nil)...), []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Paris")},
+		InputQueued{Input: InputID{2}, Text: "And Spain?"},
+		RunAnswered{},
+		InputJoined{InputID{2}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Madrid")},
+		RunAnswered{},
+	})
+}

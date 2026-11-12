@@ -141,6 +141,33 @@ func TestResumeGivesUpAfterFiveCrashes(t *testing.T) {
 	}
 }
 
+// An input waiting on a run that resuming gives up on is reported as queued,
+// with its text, before it is dropped.
+func TestResumeGivingUpDropsQueuedInput(t *testing.T) {
+	m := &fakeModel{}
+	for range 5 {
+		m.replies = append(m.replies, fakeReply{crash: true})
+	}
+	h := open(t, m)
+	useClock(h)
+
+	id := crashRun(t, h, "Capital of France?")
+	for range 4 {
+		crashResume(t, h, id)
+	}
+	if _, _, err := h.accept(id, "And Spain?", "gpt-a"); err != nil {
+		t.Fatal(err)
+	}
+	evs := resume(t, h, id)
+	if _, ok := end(evs).(RunFailed); len(evs) != 3 || !ok {
+		t.Fatalf("events = %+v; want the input queued and dropped, then the run failed", evs)
+	}
+	checkEvents(t, evs[:2], []Event{
+		InputQueued{Input: InputID{2}, Text: "And Spain?"},
+		InputDropped{InputID{2}},
+	})
+}
+
 // Opening a conversation whose runs have all ended, answered or aborted,
 // resumes nothing.
 func TestOpenFindsNothingToResume(t *testing.T) {
