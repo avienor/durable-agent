@@ -222,12 +222,18 @@ func chat(args []string) (err error) {
 	}
 	printed := make(chan error, 1)
 	go func() { printed <- printRuns(c) }()
-	lines := readLines(os.Stdin)
+	lines, ended := readLines(os.Stdin)
 	for {
 		select {
 		case line, ok := <-lines:
 			if !ok {
-				return leave(h, c, printed)
+				if err := leave(h, c, printed); err != nil {
+					return err
+				}
+				if err := <-ended; err != nil {
+					return fmt.Errorf("read input: %w", err)
+				}
+				return nil
 			}
 			if strings.TrimSpace(line) == "" {
 				continue
@@ -294,23 +300,28 @@ func runGoesOn(h *durable.Harness, id durable.ID) (bool, error) {
 }
 
 // readLines sends each line of r, without its newline, and closes the
-// channel at the end of r.
-func readLines(r io.Reader) <-chan string {
-	lines := make(chan string)
+// channel at the end of r. ended then gives nil, or the error that stopped
+// the reading before the end.
+func readLines(r io.Reader) (lines <-chan string, ended <-chan error) {
+	out, end := make(chan string), make(chan error, 1)
 	go func() {
-		defer close(lines)
+		defer close(out)
 		br := bufio.NewReader(r)
 		for {
 			line, err := br.ReadString('\n')
 			if line = strings.TrimSuffix(line, "\n"); line != "" {
-				lines <- line
+				out <- line
 			}
 			if err != nil {
+				if errors.Is(err, io.EOF) {
+					err = nil
+				}
+				end <- err
 				return
 			}
 		}
 	}()
-	return lines
+	return out, end
 }
 
 // target returns the conversation that -c names, or the zero ID for a new
