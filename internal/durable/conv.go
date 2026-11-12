@@ -150,16 +150,13 @@ func (c *Conv) Abort() error {
 	if c.closing {
 		return errClosed
 	}
-	r, found, err := c.h.openRun(c.id)
-	if err != nil || !found {
-		return err
-	}
-	if err := c.h.requestAbort(r); err != nil {
+	run, err := c.h.abortOpenRun(c.id)
+	if err != nil || run == 0 {
 		return err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.running == r.id {
+	if c.running == run {
 		c.stopRun(errAborted)
 	}
 	return nil

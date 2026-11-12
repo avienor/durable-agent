@@ -362,6 +362,22 @@ func (h *Harness) requestAbort(r run) error {
 	return err
 }
 
+// abortOpenRun commits the mark that the user stopped conversation id's
+// unfinished run, and returns the run's ID, or 0 when no run is unfinished.
+// One statement picks the run and marks it, so an answer that ends one run
+// and starts the next cannot commit in between.
+func (h *Harness) abortOpenRun(id ID) (int64, error) {
+	var run int64
+	err := h.db.QueryRow(`
+		UPDATE run_control SET abort_requested_ms = COALESCE(abort_requested_ms, ?)
+		WHERE run_id = (SELECT id FROM runs WHERE conversation_id = ? AND ended_ms IS NULL)
+		RETURNING run_id`, h.now().UnixMilli(), id.s).Scan(&run)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return run, err
+}
+
 // startToolRuns commits the intent of every job in one commit: a new run of
 // each call, with its tool's declarations now.
 func (h *Harness) startToolRuns(r run, attempt int, jobs []*job) error {
