@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -451,5 +452,55 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 				t.Errorf("runs = %+v; want one run, with the steer dropped", conv.Runs)
 			}
 		})
+	}
+}
+
+// pauseNow makes the nth call of h.now wait until release is closed, and
+// closes paused when it starts waiting. A test uses it to hold one commit
+// while another goes in.
+func pauseNow(h *Harness, n int32) (paused <-chan struct{}, release chan<- struct{}) {
+	p, r := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	h.now = func() time.Time {
+		if calls.Add(1) == n {
+			close(p)
+			<-r
+		}
+		return time.Now()
+	}
+	return p, r
+}
+
+// An Abort whose run ends with an answer before its mark commits stops the
+// run that the waiting input starts, which is the run going on by then.
+func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "one"), text(0, "two")}},
+		{deltas: []model.TextDelta{text(0, "Never sent.")}},
+	}}
+	h := open(t, m)
+	// The first Send calls h.now twice and the second once. The fourth call
+	// is Abort's, before its mark commits.
+	paused, release := pauseNow(h, 4)
+	c := openConv(t, h, "First.")
+	send(t, c, "Steer.")
+	for {
+		if _, ok := (<-c.Events()).(Text); ok {
+			break // the model now waits until "two" is taken
+		}
+	}
+	aborted := make(chan error, 1)
+	go func() { aborted <- c.Abort() }()
+	<-paused
+	if ev := end(takeRun(t, c, nil)); ev != (RunAnswered{}) {
+		t.Fatalf("first run ended with %+v, want answered", ev)
+	}
+	close(release)
+	if err := <-aborted; err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, takeRun(t, c, nil), []Event{InputJoined{InputID{2}}, RunAborted{}})
+	if len(m.requests) != 1 {
+		t.Errorf("sent %d requests, want only the first run's", len(m.requests))
 	}
 }
