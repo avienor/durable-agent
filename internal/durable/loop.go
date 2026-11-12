@@ -177,7 +177,11 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return end, err
 			}
 		case startTurn:
-			if err := h.startTurn(r, st.n); err != nil {
+			joined, err := h.startTurn(r, st.n)
+			if err != nil {
+				return nil, err
+			}
+			if err := f.queue(joined); err != nil {
 				return nil, err
 			}
 			if err := h.reportJoined(r, st.n-1, f.emit); err != nil {

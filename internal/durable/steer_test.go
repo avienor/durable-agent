@@ -436,7 +436,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if err := h.startTurn(r, 2); err != nil {
+				if _, err := h.startTurn(r, 2); err != nil {
 					t.Fatal(err)
 				}
 				if end, err := h.drive(t.Context(), id, r, quiet()); end != (RunAborted{}) || err != nil {

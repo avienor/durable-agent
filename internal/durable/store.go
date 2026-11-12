@@ -133,6 +133,21 @@ func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
 	return r, nil
 }
 
+// waitingInputs returns the inputs waiting on r, read in tx, in the order
+// they were sent.
+func waitingInputs(tx *sql.Tx, r run) ([]input, error) {
+	var list []input
+	err := each(tx, func(rows *sql.Rows) error {
+		in := input{state: inputWaiting}
+		if err := rows.Scan(&in.id, &in.text); err != nil {
+			return err
+		}
+		list = append(list, in)
+		return nil
+	}, `SELECT id, text FROM inputs WHERE run_id = ? AND state = 'waiting' ORDER BY id`, r.id)
+	return list, err
+}
+
 // settleInputs settles the inputs still waiting on r, which ends in tx, and
 // returns them as they were before, so the caller can report each one as
 // queued that its frontend has not heard of. When r ends with an answer
@@ -143,15 +158,7 @@ func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
 // model later behind the user's back. The abort mark is read in tx, since
 // Abort may commit it after the run's goroutine last read the run.
 func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([]input, error) {
-	var waiting []input
-	err := each(tx, func(rows *sql.Rows) error {
-		in := input{state: inputWaiting}
-		if err := rows.Scan(&in.id, &in.text); err != nil {
-			return err
-		}
-		waiting = append(waiting, in)
-		return nil
-	}, `SELECT id, text FROM inputs WHERE run_id = ? AND state = 'waiting' ORDER BY id`, r.id)
+	waiting, err := waitingInputs(tx, r)
 	if err != nil || len(waiting) == 0 {
 		return nil, err
 	}
@@ -240,27 +247,32 @@ func (h *Harness) startAttempt(r run, n int) error {
 
 // startTurn commits the start of attempt n of r, the first of a new turn,
 // with every input waiting on r joined after attempt n-1, whose tool results
-// they follow. An input Send commits at the same moment either joins here or
-// waits for the next turn: the two commits do not overlap. If the user has
-// stopped r since its goroutine last read it, startTurn commits nothing, and
-// the next step finishes the abort, dropping the inputs.
-func (h *Harness) startTurn(r run, n int) error {
+// they follow, and returns those inputs as they waited. An input Send
+// commits at the same moment either joins here or waits for the next turn:
+// the two commits do not overlap. If the user has stopped r since its
+// goroutine last read it, startTurn commits nothing, and the next step
+// finishes the abort, dropping the inputs.
+func (h *Harness) startTurn(r run, n int) ([]input, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	if aborting, err := abortRequested(tx, r); err != nil || aborting {
-		return err
+		return nil, err
+	}
+	joined, err := waitingInputs(tx, r)
+	if err != nil {
+		return nil, err
 	}
 	_, err = tx.Exec(`UPDATE inputs SET state = 'joined', after_attempt = ? WHERE run_id = ? AND state = 'waiting'`, n-1, r.id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli()); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit()
+	return joined, tx.Commit()
 }
 
 // endAttempt records how attempt n ended in one commit, with its tool calls,
