@@ -143,7 +143,9 @@ func (c *Conv) Send(text string) (InputID, error) {
 // and its events end with RunAborted. The mark that the user stopped it is
 // committed before anything stops, so a crash in between still ends the run
 // as aborted, and a run that has not started its work yet ends at its
-// start. With no run going on, Abort does nothing.
+// start. An answer the model had finished before the mark committed is not
+// undone: the run ends as answered, but the inputs waiting on it are
+// dropped. With no run going on, Abort does nothing.
 func (c *Conv) Abort() error {
 	c.admit.RLock()
 	defer c.admit.RUnlock()
