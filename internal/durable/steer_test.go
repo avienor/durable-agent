@@ -535,3 +535,50 @@ func TestSteerJustBeforeAnswerCommitsIsQueued(t *testing.T) {
 		RunAnswered{},
 	})
 }
+
+// An input sent after the run last read its inputs, but before the commit
+// that starts the next turn joins it, is still reported as queued before it
+// joins. Here it is sent while the frontend takes an earlier steer's event.
+func TestSteerJustBeforeTurnStartsIsQueued(t *testing.T) {
+	call := callTo("c1", "echo", "hi")
+	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Done.")}}}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
+	id := newID()
+	r, _, err := h.accept(id, "Go.", "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}}
+	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.storeResult(r, 1, 0, tool.Result(call, tool.Output{}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.accept(id, "Use pnpm.", "gpt-a"); err != nil {
+		t.Fatal(err)
+	}
+	var evs []Event
+	f := &frontend{model: "gpt-a", emit: func(ev Event) error {
+		evs = append(evs, ev)
+		if ev == (InputQueued{Input: InputID{2}, Text: "Use pnpm."}) {
+			if _, _, err := h.accept(id, "Use yarn.", "gpt-a"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	}}
+	end, err := h.drive(t.Context(), id, r, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkEvents(t, append(evs, end), []Event{
+		InputQueued{Input: InputID{2}, Text: "Use pnpm."},
+		InputQueued{Input: InputID{3}, Text: "Use yarn."},
+		InputJoined{InputID{2}},
+		InputJoined{InputID{3}},
+		AttemptStarted{Turn: 2, Attempt: 1},
+		Text{Delta: text(0, "Done.")},
+		RunAnswered{},
+	})
+}
