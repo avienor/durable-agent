@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/model"
@@ -123,5 +126,34 @@ func TestAskSaysQuestionWasNotSent(t *testing.T) {
 	got, _ := firstInputs(t, h, c.ID())
 	if want := []string{"first", "waits"}; !slices.Equal(got, want) {
 		t.Errorf("runs start with %q, want %q: the question must not be stored", got, want)
+	}
+}
+
+// readLines gives every line it read, then says why the input ended: nil at
+// its end, and the error when reading failed, so iona chat does not take a
+// broken input for Ctrl-D.
+func TestReadLinesReportsReadFailure(t *testing.T) {
+	broken := errors.New("input broke")
+	for _, tt := range []struct {
+		name string
+		r    io.Reader
+		want error
+	}{
+		{"end", strings.NewReader("one\ntwo"), nil},
+		{"failure", io.MultiReader(strings.NewReader("one\ntwo"), iotest.ErrReader(broken)), broken},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lines, ended := readLines(tt.r)
+			var got []string
+			for line := range lines {
+				got = append(got, line)
+			}
+			if want := []string{"one", "two"}; !slices.Equal(got, want) {
+				t.Errorf("lines = %q, want %q", got, want)
+			}
+			if err := <-ended; !errors.Is(err, tt.want) {
+				t.Errorf("ended with %v, want %v", err, tt.want)
+			}
+		})
 	}
 }
