@@ -10,11 +10,6 @@ Each milestone has a spec in this folder (`m<N>-<name>.md`) and is built on a br
 | M2 | `iona ask` streams one answer, nothing stored | [m2-ask.md](m2-ask.md) |
 | M3 | Durable conversations: commit before show, retries, `iona resume` | [m3-conversations.md](m3-conversations.md) |
 | M4 | Tools and the agent loop: `read`, `bash`, `write`, `edit`; intent before a call, replay only when safe | [m4-tools.md](m4-tools.md) |
-
-## In progress
-
-| | What | Spec |
-|---|---|---|
 | M5 | Steer: `iona chat` stays open, and a line typed during a run joins it after the current tool round | [m5-steer.md](m5-steer.md) |
 
 ## Later
