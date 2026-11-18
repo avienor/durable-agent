@@ -6,7 +6,7 @@ The first thing this allows is a steer. While the model runs `bash`, the user ty
 
 Durability does not change. Nothing is shown before its commit is stored, a crash still ends the process, and `Resume` goes on from the store as it does today ([ADR-0005](0005-a-crash-is-retried-ctrl-c-is-not.md), [ADR-0006](0006-a-cut-off-tool-call-runs-again-only-when-replay-safe.md)). The process stays open so that the user can talk to a run while it goes on. The store is still what lets the run survive a crash.
 
-pi durable works the same way at this level. `Harness.open` returns an object that stays open over its storage. `submit` admits an input and returns a submission that the caller can wait for. The harness runs the turns and tool calls itself, and `watch` gives a frontend the committed state as it changes. Its README says "One process owns a storage at a time", so a steer in pi also arrives inside the process that runs the run. Iona copies this shape. It does not yet copy how pi builds it. M5 decides whether Iona needs tasks, a scheduler or documents like pi's.
+pi durable works the same way at this level. `Harness.open` returns an object that stays open over its storage. `submit` admits an input and returns a submission that the caller can wait for. The harness runs the turns and tool calls itself, and `watch` gives a frontend the committed state as it changes. Its README says "One process owns a storage at a time", so a steer in pi also arrives inside the process that runs the run. Iona copies this shape. It does not copy how pi builds it: M5 needed none of pi's tasks, scheduler or documents.
 
 Work while no frontend is open is out of scope. Something must then run the harness on its own, for example a system service. That becomes needed when something must happen while the user is away, such as a reminder, or waking the model when a background command ends ([milestones](../milestones/README.md)). The core is a library ([ADR-0001](0001-core-is-a-library.md)), so such a service would be one more host around the same harness. In pi, the same `Harness` runs in a Node.js process and in a Cloudflare Durable Object.
 
@@ -19,10 +19,9 @@ Work while no frontend is open is out of scope. Something must then run the harn
 
 ## Consequences
 
-- Handing in an input returns before the answer. M5 decides whether `Ask` changes or a new call comes beside it, and the CLI and tests change with it.
-- An input has a life of its own in the store. It is stored when it is handed in, before it joins a run, so a crash cannot lose it. M5 decides what happens to a waiting input when the run answers, fails or is aborted before the next tool round, and how the frontend learns that.
-- A run can hold more than one user input. Today a run has exactly one question (the `question` column of `runs`, and `Run.Question`). The schema, the history sent to the model and `iona show` change with it, which makes M5 larger.
-- A command that exits can still be built on the open harness. It hands in one input, waits for its answer, and exits. pi's quick start does this with `submit` and `wait`.
-- The harness runs work while the frontend reads the user's input, so the two share state across goroutines. M5 designs what they share.
-- Closing the frontend while a run goes on stops the run. Today Ctrl-C ends a run as `aborted` ([ADR-0005](0005-a-crash-is-retried-ctrl-c-is-not.md)). pi treats a close differently: "A close is not a crash: a request it stopped is sent again." M5 decides which of the two a close is in Iona.
-- M5 decides when the open process takes and releases a conversation's lock.
+- A frontend opens a conversation with `Open` and hands in inputs with `Send`, which returns once the input is committed. `Ask` and `Output` are gone. Everything after that arrives as events on the conversation's own unbuffered channel. pi's `submit` returns a submission to wait on. Iona left that out because the events already say it.
+- An input is a row of `inputs` (schema version 3), stored before it joins a run. Every line typed during a run is a steer and joins after the current tool round. If the run answers first, waiting inputs start the next run. If it fails or is aborted, they are dropped (`InputDropped`). pi's follow-ups, inputs that always wait for the answer, were left out.
+- `iona ask` and `iona resume` stay commands that exit: they open the conversation, print events until no run goes on, and close.
+- The database is the only state the goroutines share. `Send` commits in its own transaction and wakes the run's goroutine, which sends every event, so their order holds.
+- Ctrl-C ends the run as `aborted` ([ADR-0005](0005-a-crash-is-retried-ctrl-c-is-not.md)). Leaving `iona chat` does not: the run stays unfinished, as after a crash, and goes on when the conversation is next opened. pi does the same: "A close is not a crash."
+- The handle takes the conversation's lock when it opens and releases it when it closes.

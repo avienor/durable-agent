@@ -1,16 +1,16 @@
 # Milestones
 
-Each milestone has a spec in this folder (`m<N>-<name>.md`) and is built on a branch of the same name. A spec is the plan while its milestone is built. Once the milestone is done, the spec stays as it was and later work does not update it, so the specs of done milestones describe the past. The code, the tests and the [ADRs](../adr/) describe iona now. pi durable is the main reference: before a milestone's core decisions, read how pi durable does it ([README](https://github.com/earendil-works/pi/tree/main/packages/durable)).
+Each milestone was planned in a spec and built on a branch of the same name. The specs of done milestones were deleted: they described the past, and git history has them, last at `86c4da8`. The code, the tests and the [ADRs](../adr/) describe iona now. pi durable is the main reference: before a milestone's core decisions, read how pi durable does it ([README](https://github.com/earendil-works/pi/tree/main/packages/durable)).
 
 ## Done
 
-| | What | Spec |
-|---|---|---|
-| M1 | Sign in with ChatGPT: `iona login`, `iona logout`, token refresh | none; see the commits up to `69c805a` |
-| M2 | `iona ask` streams one answer, nothing stored | [m2-ask.md](m2-ask.md) |
-| M3 | Durable conversations: commit before show, retries, `iona resume` | [m3-conversations.md](m3-conversations.md) |
-| M4 | Tools and the agent loop: `read`, `bash`, `write`, `edit`; intent before a call, replay only when safe | [m4-tools.md](m4-tools.md) |
-| M5 | Steer: `iona chat` stays open, and a line typed during a run joins it after the current tool round | [m5-steer.md](m5-steer.md) |
+| | What |
+|---|---|
+| M1 | Sign in with ChatGPT: `iona login`, `iona logout`, token refresh |
+| M2 | `iona ask` streams one answer, nothing stored |
+| M3 | Durable conversations: commit before show, retries, `iona resume` |
+| M4 | Tools and the agent loop: `read`, `bash`, `write`, `edit`; intent before a call, replay only when safe |
+| M5 | Steer: `iona chat` stays open, and a line typed during a run joins it after the current tool round |
 
 ## Later
 
