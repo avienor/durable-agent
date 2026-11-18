@@ -11,4 +11,4 @@ Only the last attempt becomes the turn's message and goes back to the model. A f
 - **Keep the backoff in memory.** Simpler, but a crash during a wait would lose it. The next `iona resume` would either retry at once or wait the full time again.
 - **Do not count crashes toward the limit.** A request that crashes Iona every time would then be retried forever.
 - **Treat Ctrl-C as a crash.** `iona resume` would then restart an answer the user chose to stop.
-- **Work out a run's end from its attempts, with no end stored on the run.** Sketched for M3 and rejected. It could not tell a Ctrl-C during a backoff from a run that is waiting to retry, because both have a failed last attempt and no new one.
+- **Work out a run's end from its attempts, with no end stored on the run.** Sketched and rejected. It could not tell a Ctrl-C during a backoff from a run that is waiting to retry, because both have a failed last attempt and no new one.
