@@ -73,18 +73,25 @@ func exists(q querier, id ID) error {
 	return err
 }
 
-// accept stores text as the user's next input to conversation id, in one
+// accept stores in as the user's next input to conversation id, in one
 // commit, and returns the run it belongs to. While a run is unfinished, the
 // input waits on it. Otherwise it starts a new run, which asks the model
 // slug, joined before the run's first turn. accept stores the conversation
-// too if it is new.
-func (h *Harness) accept(id ID, text, slug string) (run, InputID, error) {
+// too if it is new. If the conversation already holds an input with in's
+// key, accept stores nothing and returns that input and its run.
+func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
 		return run{}, InputID{}, err
 	}
 	defer tx.Rollback()
 
+	if in.Key != "" {
+		r, stored, found, err := keyed(tx, id, in.Key)
+		if err != nil || found {
+			return r, stored, err
+		}
+	}
 	_, err = tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?) ON CONFLICT DO NOTHING`, id.s, h.now().UnixMilli())
 	if err != nil {
 		return run{}, InputID{}, err
@@ -103,12 +110,23 @@ func (h *Harness) accept(id ID, text, slug string) (run, InputID, error) {
 		}
 		state = inputJoined
 	}
-	var in InputID
-	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state) VALUES (?, ?, ?) RETURNING id`, r.id, text, state).Scan(&in.n)
+	var stored InputID
+	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state, key) VALUES (?, ?, ?, NULLIF(?, '')) RETURNING id`, r.id, in.Text, state, in.Key).Scan(&stored.n)
 	if err != nil {
 		return run{}, InputID{}, err
 	}
-	return r, in, tx.Commit()
+	return r, stored, tx.Commit()
+}
+
+// keyed finds the input of conversation id with key, and its run.
+func keyed(q querier, id ID, key string) (r run, in InputID, found bool, err error) {
+	err = q.QueryRow(`SELECT runs.id, runs.ordinal, runs.model, inputs.id FROM inputs JOIN runs ON runs.id = inputs.run_id
+		WHERE runs.conversation_id = ? AND inputs.key = ?`, id.s, key).
+		Scan(&r.id, &r.ordinal, &r.model, &in.n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return run{}, InputID{}, false, nil
+	}
+	return r, in, err == nil, err
 }
 
 // startRun stores a new run of conversation id, which asks the model slug,

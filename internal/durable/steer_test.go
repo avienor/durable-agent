@@ -39,7 +39,7 @@ func openConv(t *testing.T, h *Harness, text string) *Conv {
 
 func send(t *testing.T, c *Conv, text string) {
 	t.Helper()
-	if _, err := c.Send(text); err != nil {
+	if _, err := c.Send(Input{Text: text}); err != nil {
 		t.Fatalf("Send(%q): %v", text, err)
 	}
 }
@@ -312,7 +312,7 @@ func TestSendWhileRunWaitsForFrontend(t *testing.T) {
 	sent := make(chan error)
 	go func() {
 		for _, s := range []string{"And Spain?", "And Italy?"} {
-			if _, err := c.Send(s); err != nil {
+			if _, err := c.Send(Input{Text: s}); err != nil {
 				sent <- err
 				return
 			}
@@ -409,7 +409,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := openWith(t, &fakeModel{}, Config{Tools: []tool.Tool{echo}})
 			id := newID()
-			r, _, err := h.accept(id, "Go.", "gpt-a")
+			r, _, err := h.accept(id, Input{Text: "Go."}, "gpt-a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -422,7 +422,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, _, err := h.accept(id, "Use pnpm.", "gpt-a"); err != nil {
+			if _, _, err := h.accept(id, Input{Text: "Use pnpm."}, "gpt-a"); err != nil {
 				t.Fatal(err)
 			}
 			// The goroutine has read the run and chosen its step. Now Abort
@@ -544,7 +544,7 @@ func TestSteerJustBeforeTurnStartsIsQueued(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Done.")}}}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
 	id := newID()
-	r, _, err := h.accept(id, "Go.", "gpt-a")
+	r, _, err := h.accept(id, Input{Text: "Go."}, "gpt-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,14 +555,14 @@ func TestSteerJustBeforeTurnStartsIsQueued(t *testing.T) {
 	if err := h.storeResult(r, 1, 0, tool.Result(call, tool.Output{}, nil)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := h.accept(id, "Use pnpm.", "gpt-a"); err != nil {
+	if _, _, err := h.accept(id, Input{Text: "Use pnpm."}, "gpt-a"); err != nil {
 		t.Fatal(err)
 	}
 	var evs []Event
 	f := &frontend{model: "gpt-a", emit: func(ev Event) error {
 		evs = append(evs, ev)
 		if ev == (InputQueued{Input: InputID{2}, Text: "Use pnpm."}) {
-			if _, _, err := h.accept(id, "Use yarn.", "gpt-a"); err != nil {
+			if _, _, err := h.accept(id, Input{Text: "Use yarn."}, "gpt-a"); err != nil {
 				t.Fatal(err)
 			}
 		}

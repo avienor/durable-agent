@@ -97,7 +97,7 @@ func steerAndHang(dir string) {
 	}
 	c, err := h.Open(ID{}, "gpt-a")
 	if err == nil {
-		_, err = c.Send("Run the tests.")
+		_, err = c.Send(Input{Text: "Run the tests."})
 	}
 	for ev := range c.Events() {
 		if err != nil {
@@ -105,7 +105,7 @@ func steerAndHang(dir string) {
 		}
 		switch ev.(type) {
 		case CallStarted:
-			_, err = c.Send("Use pnpm.")
+			_, err = c.Send(Input{Text: "Use pnpm."})
 		case InputQueued:
 			fmt.Println(c.ID())
 		}
@@ -130,7 +130,7 @@ func askAndHang(dir string) {
 func printEvents(h *Harness, text string) {
 	c, err := h.Open(ID{}, "gpt-a")
 	if err == nil {
-		_, err = c.Send(text)
+		_, err = c.Send(Input{Text: text})
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

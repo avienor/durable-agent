@@ -152,7 +152,7 @@ func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer closeConv(t, c)
-	if _, err := c.Send(text); err != nil {
+	if _, err := c.Send(Input{Text: text}); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	return c.ID(), takeRun(t, c, nil)
@@ -193,7 +193,7 @@ func end(evs []Event) Event {
 func crashRun(t *testing.T, h *Harness, text string) ID {
 	t.Helper()
 	id := newID()
-	r, _, err := h.accept(id, text, "gpt-a")
+	r, _, err := h.accept(id, Input{Text: text}, "gpt-a")
 	if err != nil {
 		t.Fatal(err)
 	}

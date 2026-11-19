@@ -112,15 +112,28 @@ func (c *Conv) Resumed() bool { return c.resumed }
 // Close then returns.
 func (c *Conv) Events() <-chan Event { return c.events }
 
-// Send stores text as the user's next input and returns once it is
+// Input is what a frontend sends to a conversation: the user's text, and
+// optionally a key that names it. A conversation stores an input with a
+// given key once, so a frontend that cannot tell whether an earlier Send
+// was stored, such as one that crashed before it marked the message as
+// handled, can send it again.
+type Input struct {
+	Text string
+	Key  string // empty for an input that needs no key
+}
+
+// Send stores in as the user's next input and returns once it is
 // committed, without waiting for any run. With no run going on, the input
 // starts one, and InputJoined is its first event. During a run, the input
 // waits: InputQueued reports it, and it joins the run after the current tool
 // round, or starts the next run if this one answers first. If the run ends
 // without an answer before the input joins, InputDropped reports that it was
 // never sent.
-func (c *Conv) Send(text string) (InputID, error) {
-	if text == "" {
+//
+// An input whose key the conversation already holds is not stored again:
+// Send returns the stored input's ID, and no event reports it.
+func (c *Conv) Send(in Input) (InputID, error) {
+	if in.Text == "" {
 		return InputID{}, errors.New("an input needs text")
 	}
 	c.admit.RLock()
@@ -128,7 +141,7 @@ func (c *Conv) Send(text string) (InputID, error) {
 	if c.closing {
 		return InputID{}, errClosed
 	}
-	_, in, err := c.h.accept(c.id, text, c.model)
+	_, id, err := c.h.accept(c.id, in, c.model)
 	if err != nil {
 		return InputID{}, err
 	}
@@ -136,7 +149,7 @@ func (c *Conv) Send(text string) (InputID, error) {
 	case c.wake <- struct{}{}:
 	default: // a signal is already waiting, and the goroutine reads the store when it takes it
 	}
-	return in, nil
+	return id, nil
 }
 
 // Abort stops the run going on, as Ctrl-C does: the run ends as aborted,

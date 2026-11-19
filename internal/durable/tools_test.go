@@ -262,7 +262,7 @@ func TestAbortDuringCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeConv(t, c)
-	if _, err := c.Send("Go."); err != nil {
+	if _, err := c.Send(Input{Text: "Go."}); err != nil {
 		t.Fatal(err)
 	}
 	var press sync.Once
@@ -293,7 +293,7 @@ func TestAbortDuringCall(t *testing.T) {
 		t.Errorf("results shown: %+v; want the stopped call's aborted result among them", shown)
 	}
 
-	if _, err := c.Send("Again."); err != nil {
+	if _, err := c.Send(Input{Text: "Again."}); err != nil {
 		t.Fatalf("Send after the abort: %v", err)
 	}
 	if evs := takeRun(t, c, nil); end(evs) != (RunAnswered{}) {
@@ -322,7 +322,7 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeConv(t, c)
-	if _, err := c.Send("Go."); err != nil {
+	if _, err := c.Send(Input{Text: "Go."}); err != nil {
 		t.Fatal(err)
 	}
 	for ev := range c.Events() {
@@ -367,7 +367,7 @@ func TestAbortWithNoRun(t *testing.T) {
 	if err := c.Abort(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Send("Capital of France?"); err != nil {
+	if _, err := c.Send(Input{Text: "Capital of France?"}); err != nil {
 		t.Fatal(err)
 	}
 	if evs := takeRun(t, c, nil); end(evs) != (RunAnswered{}) {
@@ -413,7 +413,7 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int) (ID, run) {
 	t.Helper()
 	id := newID()
-	r, _, err := h.accept(id, "Go.", "gpt-a")
+	r, _, err := h.accept(id, Input{Text: "Go."}, "gpt-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +540,7 @@ func TestAbortWhileFrontendLags(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeConv(t, c)
-	if _, err := c.Send("Go."); err != nil {
+	if _, err := c.Send(Input{Text: "Go."}); err != nil {
 		t.Fatal(err)
 	}
 	for ev := range c.Events() {

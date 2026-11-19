@@ -68,7 +68,7 @@ func TestSendCommitsBeforeShowing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeConv(t, c)
-	if _, err := c.Send("Capital of France?"); err != nil {
+	if _, err := c.Send(Input{Text: "Capital of France?"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,7 +153,7 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Send("Capital of France?"); err != nil {
+	if _, err := c.Send(Input{Text: "Capital of France?"}); err != nil {
 		t.Fatal(err)
 	}
 	for ev := range c.Events() {
@@ -204,7 +204,7 @@ func TestCloseWaitsForSend(t *testing.T) {
 	}
 	sent := make(chan error)
 	go func() {
-		_, err := c.Send("Capital of France?")
+		_, err := c.Send(Input{Text: "Capital of France?"})
 		sent <- err
 	}()
 	<-committing
@@ -223,7 +223,44 @@ func TestCloseWaitsForSend(t *testing.T) {
 	if err := <-closed; err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := c.Send("Again?"); !errors.Is(err, errClosed) {
+	if _, err := c.Send(Input{Text: "Again?"}); !errors.Is(err, errClosed) {
 		t.Errorf("Send after Close = %v, want %v", err, errClosed)
+	}
+}
+
+// A frontend that crashed before it marked a message as handled sends it
+// again with the same key after the conversation is opened again, and the
+// conversation holds it once.
+func TestSendWithKeyStoresOnce(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris")}}}}
+	h := open(t, m)
+	in := Input{Text: "Capital of France?", Key: "tg:1:7"}
+
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := c.Send(in)
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	takeRun(t, c, nil)
+	closeConv(t, c)
+
+	c, err = h.Open(c.ID(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	again, err := c.Send(in)
+	if err != nil || again != first {
+		t.Fatalf("second Send = %v, %v; want %v, the first input", again, err, first)
+	}
+	conv, err := h.Read(c.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conv.Runs) != 1 {
+		t.Errorf("the conversation has %d runs, want 1: %+v", len(conv.Runs), conv.Runs)
 	}
 }

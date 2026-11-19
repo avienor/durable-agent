@@ -155,7 +155,7 @@ func TestResumeGivingUpDropsQueuedInput(t *testing.T) {
 	for range 4 {
 		crashResume(t, h, id)
 	}
-	if _, _, err := h.accept(id, "And Spain?", "gpt-a"); err != nil {
+	if _, _, err := h.accept(id, Input{Text: "And Spain?"}, "gpt-a"); err != nil {
 		t.Fatal(err)
 	}
 	evs := resume(t, h, id)
@@ -214,7 +214,7 @@ func TestConversationBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Send("Capital of France?"); err != nil {
+	if _, err := c.Send(Input{Text: "Capital of France?"}); err != nil {
 		t.Fatal(err)
 	}
 	takeRun(t, c, func(ev Event) {

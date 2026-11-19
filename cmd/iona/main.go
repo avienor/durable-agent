@@ -173,7 +173,7 @@ func askIn(ctx context.Context, h *durable.Harness, c *durable.Conv, question st
 			return fmt.Errorf("question not sent: %w", err)
 		}
 	}
-	if _, err := c.Send(question); err != nil {
+	if _, err := c.Send(durable.Input{Text: question}); err != nil {
 		return err
 	}
 	return follow(ctx, c, &p)
@@ -238,7 +238,7 @@ func chat(args []string) (err error) {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			if _, err := c.Send(line); err != nil {
+			if _, err := c.Send(durable.Input{Text: line}); err != nil {
 				return err
 			}
 		case <-interrupts:

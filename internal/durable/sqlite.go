@@ -8,10 +8,10 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
-// schemaVersion is the version of the layout in schemaV1 to schemaV3. A
+// schemaVersion is the version of the layout in schemaV1 to schemaV4. A
 // database that states a version openDB does not know was written by
 // another Iona, and openDB refuses it rather than misread it.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // schemaV1 stores each piece of state once. A run's messages are not stored as
 // messages: the question is a run's column, and the answer is put together
@@ -162,6 +162,15 @@ CREATE TABLE inputs (
 ) STRICT;
 `
 
+// schemaV4 lets a frontend name an input with a key. A conversation holds
+// one input with a given key. A unique index cannot say that, because an
+// input reaches its conversation through its run, so accept checks it in
+// the commit that stores the input.
+const schemaV4 = `
+ALTER TABLE inputs ADD COLUMN key TEXT;
+CREATE INDEX inputs_by_key ON inputs (key) WHERE key IS NOT NULL;
+`
+
 // openDB opens the database at path and creates the schema in an empty one.
 func openDB(path string) (*sql.DB, error) {
 	// WAL lets iona show read while another process writes. With WAL,
@@ -240,7 +249,7 @@ func ensureSchema(db *sql.DB, path string) error {
 }
 
 // upgrades[v-1] takes a database from version v to version v+1.
-var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3}
+var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4}
 
 // upgrade takes a database from version from to schemaVersion, one version
 // at a time.
@@ -278,4 +287,10 @@ func upgradeToV3(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// upgradeToV4 adds schemaV4. No input stored before it has a key.
+func upgradeToV4(tx *sql.Tx) error {
+	_, err := tx.Exec(schemaV4)
+	return err
 }

@@ -49,7 +49,7 @@ func cutOff(t *testing.T, replies ...error) (*durable.Harness, *durable.Conv) {
 		t.Fatal(err)
 	}
 	for _, text := range []string{"first", "waits"} {
-		if _, err := c.Send(text); err != nil {
+		if _, err := c.Send(durable.Input{Text: text}); err != nil {
 			t.Fatal(err)
 		}
 	}
