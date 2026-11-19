@@ -51,3 +51,7 @@ _Avoid_: quota, credits
 **Owner**:
 The one person an installation of Iona serves. Iona answers only its owner; anyone else who writes to it gets no answer. In a conversation, the owner is the user.
 _Avoid_: user (for the person outside a conversation), admin
+
+**Input key**:
+A name a frontend gives a user input, so that the conversation stores the input once however many times the frontend sends it.
+_Avoid_: request ID, idempotency key, dedupe ID
