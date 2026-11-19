@@ -47,3 +47,7 @@ _Avoid_: idempotent (for the declaration), retryable
 **Plan usage**:
 Model use paid for by the user's ChatGPT subscription rather than by an API key.
 _Avoid_: quota, credits
+
+**Owner**:
+The one person an installation of Iona serves. Iona answers only its owner; anyone else who writes to it gets no answer. In a conversation, the owner is the user.
+_Avoid_: user (for the person outside a conversation), admin
