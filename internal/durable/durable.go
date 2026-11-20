@@ -158,6 +158,7 @@ type Turn struct {
 type Attempt struct {
 	Answer  model.Message // what arrived; its StopReason is empty while the attempt is open
 	Failure string        // why the attempt did not stop; empty if it did or is open
+	Kind    FailureKind   // the kind of Failure
 }
 
 // Call is a tool call and what became of it.
@@ -177,4 +178,19 @@ func (r Run) Answer() (model.Message, bool) {
 	msg := attempts[len(attempts)-1].Answer
 	msg.StopReason = r.StopReason
 	return msg, true
+}
+
+// Failed returns why a run that ended with error failed, and the kind of
+// failure, as its RunFailed event said: the run's own failure, or else its
+// last attempt's. It returns "" for any other run.
+func (r Run) Failed() (string, FailureKind) {
+	if r.StopReason != model.StopError {
+		return "", FailureOther
+	}
+	if r.Failure != "" || len(r.Turns) == 0 {
+		return r.Failure, FailureOther
+	}
+	attempts := r.Turns[len(r.Turns)-1].Attempts
+	last := attempts[len(attempts)-1]
+	return last.Failure, last.Kind
 }

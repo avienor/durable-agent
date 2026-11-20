@@ -80,7 +80,7 @@ func TestRetriesOnlyWhatMayPass(t *testing.T) {
 			h := open(t, m)
 			useClock(h)
 
-			_, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+			id, evs := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 			var want Event
 			switch {
 			case tt.retry:
@@ -92,6 +92,15 @@ func TestRetriesOnlyWhatMayPass(t *testing.T) {
 			}
 			if retried := len(m.requests) == 2; retried != tt.retry || !reflect.DeepEqual(end(evs), want) {
 				t.Errorf("retried = %v, ended with %+v; want %v, %+v", retried, end(evs), tt.retry, want)
+			}
+			if want, ok := want.(RunFailed); ok {
+				c, err := h.Read(id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if why, kind := c.Runs[0].Failed(); why != want.Failure || kind != want.Kind {
+					t.Errorf("the stored run failed with %q, kind %d; want %q, kind %d", why, kind, want.Failure, want.Kind)
+				}
 			}
 		})
 	}

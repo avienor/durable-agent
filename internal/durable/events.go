@@ -77,11 +77,19 @@ const (
 	FailureUsageLimit             // the plan's usage ran out
 )
 
+// failureKinds names each kind but FailureOther as attempts.failure_kind
+// stores it.
+var failureKinds = map[FailureKind]string{FailureUsageLimit: "usage_limit"}
+
+// failureKind returns the kind of failure err is.
+func failureKind(err error) FailureKind {
+	if errors.Is(err, model.ErrUsageLimit) {
+		return FailureUsageLimit
+	}
+	return FailureOther
+}
+
 // failed returns the event for a run that ended with err.
 func failed(err error) RunFailed {
-	kind := FailureOther
-	if errors.Is(err, model.ErrUsageLimit) {
-		kind = FailureUsageLimit
-	}
-	return RunFailed{Failure: err.Error(), Kind: kind}
+	return RunFailed{Failure: err.Error(), Kind: failureKind(err)}
 }

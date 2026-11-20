@@ -120,8 +120,8 @@ func TestAskSaysQuestionWasNotSent(t *testing.T) {
 	h, c := cutOff(t, nil, fmt.Errorf("%w", model.ErrUsageLimit))
 	err := askIn(t.Context(), h, c, "question")
 	if err == nil || !strings.Contains(err.Error(), "question not sent") ||
-		!strings.Contains(err.Error(), model.ErrUsageLimit.Error()) || !strings.Contains(err.Error(), usageURL) {
-		t.Errorf("askIn = %v, want that the question was not sent, the usage limit and %s", err, usageURL)
+		!strings.Contains(err.Error(), model.ErrUsageLimit.Error()) || !strings.Contains(err.Error(), model.UsageURL) {
+		t.Errorf("askIn = %v, want that the question was not sent, the usage limit and %s", err, model.UsageURL)
 	}
 	got, _ := firstInputs(t, h, c.ID())
 	if want := []string{"first", "waits"}; !slices.Equal(got, want) {

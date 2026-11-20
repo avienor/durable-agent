@@ -8,10 +8,10 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
-// schemaVersion is the version of the layout in schemaV1 to schemaV4. A
+// schemaVersion is the version of the layout in schemaV1 to schemaV5. A
 // database that states a version openDB does not know was written by
 // another Iona, and openDB refuses it rather than misread it.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // schemaV1 stores each piece of state once. A run's messages are not stored as
 // messages: the question is a run's column, and the answer is put together
@@ -171,6 +171,12 @@ ALTER TABLE inputs ADD COLUMN key TEXT;
 CREATE INDEX inputs_by_key ON inputs (key) WHERE key IS NOT NULL;
 `
 
+// schemaV5 stores the kind of an attempt's failure, so that a frontend
+// reading a failed run can give the advice its RunFailed event would.
+const schemaV5 = `
+ALTER TABLE attempts ADD COLUMN failure_kind TEXT CHECK (failure_kind IN ('usage_limit'));
+`
+
 // openDB opens the database at path and creates the schema in an empty one.
 func openDB(path string) (*sql.DB, error) {
 	// WAL lets iona show read while another process writes. With WAL,
@@ -249,7 +255,7 @@ func ensureSchema(db *sql.DB, path string) error {
 }
 
 // upgrades[v-1] takes a database from version v to version v+1.
-var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4}
+var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5}
 
 // upgrade takes a database from version from to schemaVersion, one version
 // at a time.
@@ -292,5 +298,12 @@ func upgradeToV3(tx *sql.Tx) error {
 // upgradeToV4 adds schemaV4. No input stored before it has a key.
 func upgradeToV4(tx *sql.Tx) error {
 	_, err := tx.Exec(schemaV4)
+	return err
+}
+
+// upgradeToV5 adds schemaV5. An attempt that failed before it has no kind,
+// so its failure reads as FailureOther.
+func upgradeToV5(tx *sql.Tx) error {
+	_, err := tx.Exec(schemaV5)
 	return err
 }

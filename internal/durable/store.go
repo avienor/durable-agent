@@ -305,9 +305,10 @@ func (h *Harness) startTurn(r run, n int) ([]input, error) {
 // never reached deltas was never shown.
 func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time, next string) (ended bool, settled []input, err error) {
 	now := h.now().UnixMilli()
-	var why sql.NullString
+	var why, kind sql.NullString
 	if failure != nil {
 		why = sql.NullString{String: failure.Error(), Valid: true}
+		kind.String, kind.Valid = failureKinds[failureKind(failure)]
 	}
 	var at sql.NullInt64
 	if !retryAt.IsZero() {
@@ -347,8 +348,8 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 			}
 		}
 	}
-	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ?, retry_at_ms = ? WHERE run_id = ? AND number = ?`,
-		now, msg.StopReason, why, at, r.id, n)
+	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ?, failure_kind = ?, retry_at_ms = ? WHERE run_id = ? AND number = ?`,
+		now, msg.StopReason, why, kind, at, r.id, n)
 	if err != nil {
 		return false, nil, err
 	}
@@ -677,19 +678,24 @@ func (h *Harness) load(r run) (runState, error) {
 	byNumber := map[int]int{} // attempt number -> index in s.attempts
 	err = each(h.db, func(rows *sql.Rows) error {
 		var a attemptState
-		var reason, failure sql.NullString
+		var reason, failure, kind sql.NullString
 		var retryAt sql.NullInt64
-		if err := rows.Scan(&a.n, &a.ended, &reason, &failure, &retryAt); err != nil {
+		if err := rows.Scan(&a.n, &a.ended, &reason, &failure, &kind, &retryAt); err != nil {
 			return err
 		}
 		a.reason, a.failure = model.StopReason(reason.String), failure.String
+		for k, name := range failureKinds {
+			if kind.String == name {
+				a.kind = k
+			}
+		}
 		if retryAt.Valid {
 			a.retryAt = time.UnixMilli(retryAt.Int64)
 		}
 		byNumber[a.n] = len(s.attempts)
 		s.attempts = append(s.attempts, a)
 		return nil
-	}, `SELECT number, ended_ms IS NOT NULL, stop_reason, failure, retry_at_ms FROM attempts WHERE run_id = ? ORDER BY number`, r.id)
+	}, `SELECT number, ended_ms IS NOT NULL, stop_reason, failure, failure_kind, retry_at_ms FROM attempts WHERE run_id = ? ORDER BY number`, r.id)
 	if err != nil {
 		return runState{}, err
 	}
@@ -960,7 +966,7 @@ func (h *Harness) Read(id ID) (Conversation, error) {
 			if err != nil {
 				return Conversation{}, err
 			}
-			turn.Attempts = append(turn.Attempts, Attempt{Answer: msg, Failure: a.failure})
+			turn.Attempts = append(turn.Attempts, Attempt{Answer: msg, Failure: a.failure, Kind: a.kind})
 			if !a.closesTurn() && i < len(s.attempts)-1 {
 				continue
 			}

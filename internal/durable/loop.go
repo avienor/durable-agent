@@ -24,6 +24,7 @@ type attemptState struct {
 	ended   bool
 	reason  model.StopReason // empty while open
 	failure string
+	kind    FailureKind // failure's kind
 	retryAt time.Time   // when the next attempt may start; zero if none follows
 	calls   []callState // the tool calls in its message, in order
 }

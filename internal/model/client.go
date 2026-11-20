@@ -45,6 +45,9 @@ type TextDelta struct {
 // ErrUsageLimit matches an *Error that means the user's plan usage ran out.
 var ErrUsageLimit = errors.New("ChatGPT plan usage limit reached")
 
+// UsageURL is where the user sees their ChatGPT plan usage.
+const UsageURL = "https://chatgpt.com/settings/usage"
+
 const codeUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
 // ErrBrokenStream matches a stream that broke, ended early, went silent or

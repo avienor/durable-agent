@@ -29,9 +29,6 @@ const usage = "usage: iona login | iona logout | iona models | iona chat [-model
 // OpenAI's plan-usage example. iona models lists the others.
 const defaultModel = "gpt-6.1-sol"
 
-// usageURL is where the user sees their ChatGPT plan usage.
-const usageURL = "https://chatgpt.com/settings/usage"
-
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "iona:", err)
@@ -410,7 +407,7 @@ func runErr(ev durable.Event) error {
 	case durable.RunFailed:
 		err := errors.New(ev.Failure)
 		if ev.Kind == durable.FailureUsageLimit {
-			return fmt.Errorf("%w\nSee your usage at %s", err, usageURL)
+			return fmt.Errorf("%w\nSee your usage at %s", err, model.UsageURL)
 		}
 		return err
 	}
