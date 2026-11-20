@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -109,27 +111,46 @@ func (s *stateFile) change(f func(*record)) error {
 	if err := os.Rename(tmp.Name(), s.path); err != nil {
 		return err
 	}
+	if err := syncDir(filepath.Dir(s.path)); err != nil { // makes the rename itself survive a power loss
+		return err
+	}
 	s.rec = next
 	return nil
 }
 
-// outcome is what the owner reads for an ended run.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// outcome is what the owner reads for an ended run, followed by the
+// messages the run never took, so the owner can send them again.
 func outcome(r durable.Run) string {
+	var b strings.Builder
 	switch msg, _ := r.Answer(); r.StopReason {
 	case model.Stop:
-		if text := msg.Text(); text != "" {
-			return text
+		if text := msg.Text(); strings.TrimSpace(text) != "" {
+			b.WriteString(text)
+		} else {
+			b.WriteString("(empty answer)") // Telegram refuses a blank message
 		}
-		return "(empty answer)"
 	case model.StopAborted:
-		return "Stopped."
+		b.WriteString("Stopped.")
 	default:
 		why, kind := r.Failed()
+		b.WriteString("Failed: " + why)
 		if kind == durable.FailureUsageLimit {
-			return "Failed: " + why + "\nSee your usage at " + model.UsageURL
+			b.WriteString("\nSee your usage at " + model.UsageURL)
 		}
-		return "Failed: " + why
 	}
+	for _, in := range r.Dropped {
+		b.WriteString("\n\nNot sent to the model: " + in.Text())
+	}
+	return b.String()
 }
 
 // sender is the only goroutine that sends to Telegram, and the only writer
@@ -302,15 +323,27 @@ func (s *sender) deliver(ctx context.Context) error {
 		if !s.paced(ctx) {
 			return nil
 		}
+		wasPending := p.Pending
 		p.Pending = true
 		if err := s.state.setDelivered(p); err != nil {
 			return err
 		}
 		s.last = time.Now()
 		err = s.api.sendMessage(context.WithoutCancel(ctx), s.chat, text)
-		if _, refused := errors.AsType[*apiError](err); refused {
-			p.Pending = false // Telegram refused it, so it did not reach the owner
-			if err := s.state.setDelivered(p); err != nil {
+		if ae, refused := errors.AsType[*apiError](err); refused {
+			// A refused copy did not reach the owner, so whether an earlier
+			// one did is as unknown as before.
+			p.Pending = wasPending
+			if ae.Code == http.StatusBadRequest {
+				// Sending it again cannot help. Say so in its place, and
+				// go on with the rest.
+				fmt.Fprintln(s.log, "telegram: deliver:", err)
+				err = s.api.sendMessage(context.WithoutCancel(ctx), s.chat, "(Telegram refused a message of this answer: "+ae.Description+")")
+				if err != nil {
+					fmt.Fprintln(s.log, "telegram: deliver:", err)
+				}
+				err = nil
+			} else if err := s.state.setDelivered(p); err != nil {
 				return err
 			}
 		}

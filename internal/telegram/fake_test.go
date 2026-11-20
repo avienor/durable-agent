@@ -182,6 +182,8 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		var fail string
 		switch {
+		case strings.TrimSpace(m.Text) == "":
+			fail = "empty" // Telegram refuses it for good
 		case time.Now().Before(b.limitedUntil):
 			fail = "limit"
 		case len(b.failures) > 0:
@@ -191,7 +193,7 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		case "limit":
 			b.limitedUntil = time.Now().Add(limitFor * time.Second)
 			b.tooMany++
-		case "refuse":
+		case "refuse", "empty":
 			b.refused++
 		default:
 			b.sent = append(b.sent, m)
@@ -201,6 +203,8 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		switch fail {
 		case "refuse":
 			refuse(w, map[string]any{"ok": false, "error_code": 500, "description": "Internal Server Error"})
+		case "empty":
+			refuse(w, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: message text is empty"})
 		case "limit":
 			refuse(w, map[string]any{"ok": false, "error_code": 429, "description": "Too Many Requests: retry after 2", "parameters": map[string]any{"retry_after": limitFor}})
 		case "drop":

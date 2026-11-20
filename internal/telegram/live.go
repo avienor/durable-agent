@@ -76,7 +76,12 @@ func (l *live) readEvents(events <-chan durable.Event) {
 		case durable.Text:
 			l.change(func() { l.draft += ev.Delta.Text })
 		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
-			l.change(func() { l.draft, l.id = "", l.id+1 })
+			l.newRun()
 		}
 	}
+}
+
+// newRun clears the draft and gives the next run a new draft id.
+func (l *live) newRun() {
+	l.change(func() { l.draft, l.id = "", l.id+1 })
 }

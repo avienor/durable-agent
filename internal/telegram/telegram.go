@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/avienor/iona/internal/durable"
@@ -41,6 +43,12 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}
+	cfg.Log = &lockedWriter{w: cfg.Log} // the main goroutine and the sender both log
+	unlock, err := lockState(cfg.StateFile)
+	if err != nil {
+		return err
+	}
+	defer unlock() // after the sender stopped, which may still save the record
 	state, err := loadState(cfg.StateFile)
 	if err != nil {
 		return err
@@ -72,6 +80,36 @@ func Run(ctx context.Context, cfg Config) error {
 		err = closeErr
 	}
 	return err
+}
+
+// lockState takes a lock that only one Run of an installation holds, so a
+// new process never shares the state file with an old one that is still
+// finishing a send. The kernel releases it when the process dies.
+func lockState(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%s is in use by another iona telegram", path)
+		}
+		return nil, fmt.Errorf("lock %s: %w", path, err)
+	}
+	return func() { f.Close() }, nil // closing the file releases the lock
+}
+
+// lockedWriter lets goroutines share a writer.
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // session is the main goroutine's state. Only it touches conv and offset.
@@ -132,16 +170,18 @@ func (s *session) close() error {
 	return err
 }
 
-// busy reports whether the conversation has a run going on.
-func (s *session) busy() (bool, error) {
+// runs returns how many runs the conversation has, and whether the last
+// one goes on.
+func (s *session) runs() (n int, busy bool, err error) {
 	conv, err := s.cfg.Harness.Read(s.conv.ID())
 	if errors.Is(err, durable.ErrNotFound) {
-		return false, nil // nothing was sent to it yet
+		return 0, false, nil // nothing was sent to it yet
 	}
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	return len(conv.Runs) > 0 && conv.Runs[len(conv.Runs)-1].StopReason == "", nil
+	n = len(conv.Runs)
+	return n, n > 0 && conv.Runs[n-1].StopReason == "", nil
 }
 
 // serve takes the owner's updates one at a time until ctx is done. Asking
@@ -160,6 +200,9 @@ func (s *session) serve(ctx context.Context) error {
 			}
 			fmt.Fprintln(s.cfg.Log, "telegram:", err)
 			backoff = min(max(2*backoff, time.Second), time.Minute)
+			if ae, isAPI := errors.AsType[*apiError](err); isAPI {
+				backoff = max(backoff, ae.RetryAfter)
+			}
 			select {
 			case <-ctx.Done():
 				return nil
@@ -188,7 +231,7 @@ func (s *session) handle(a action) error {
 		s.live.notice("Iona is listening. /stop ends the answer being written; /new starts a new conversation.")
 		return nil
 	case actStop:
-		busy, err := s.busy()
+		_, busy, err := s.runs()
 		if err != nil || !busy {
 			s.live.notice("Nothing to stop.")
 			return err
@@ -203,10 +246,12 @@ func (s *session) handle(a action) error {
 }
 
 // renew replaces the conversation with a new one. It refuses while a run
-// goes on, because a closed conversation's run would never end and its
-// outcome would never reach the owner.
+// goes on, because a closed conversation's run would never end. It also
+// refuses until every ended run's outcome reached the owner, so that the
+// sender, which finishes one conversation before it moves on, never skips
+// one that /new replaced.
 func (s *session) renew() error {
-	busy, err := s.busy()
+	n, busy, err := s.runs()
 	if err != nil {
 		return err
 	}
@@ -214,9 +259,14 @@ func (s *session) renew() error {
 		s.live.notice("An answer is being written. Send /stop first, then /new.")
 		return nil
 	}
+	if p := s.state.delivered(); (p.Conv != "" && p.Conv != s.conv.ID().String()) || p.Runs < n || p.Parts > 0 || p.Pending {
+		s.live.notice("Earlier answers are still being sent. Send /new again once they arrive.")
+		return nil
+	}
 	if err := s.close(); err != nil {
 		return err
 	}
+	s.live.newRun() // the old reader may have missed its run's end
 	c, err := s.cfg.Harness.Open(durable.ID{}, s.cfg.Model)
 	if err != nil {
 		return err

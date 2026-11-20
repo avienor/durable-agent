@@ -187,9 +187,14 @@ func classify(u wireUpdate, owner int64) action {
 	if strings.TrimSpace(m.Text) == "" {
 		return action{kind: actIgnore, who: "the owner, a message with no text"}
 	}
-	cmd, _, _ := strings.Cut(strings.TrimSpace(m.Text), "@") // "/stop@IonaBot" in a menu
-	if kind, ok := commands[cmd]; ok {
-		return action{kind: kind}
+	// A command is the whole message, perhaps addressed to a bot, as in
+	// "/stop@IonaBot" from a menu. Text after it makes it a message.
+	text := strings.TrimSpace(m.Text)
+	if !strings.ContainsAny(text, " \t\n") {
+		cmd, _, _ := strings.Cut(text, "@")
+		if kind, ok := commands[cmd]; ok {
+			return action{kind: kind}
+		}
 	}
 	return action{kind: actSend, input: durable.Input{
 		Text: m.Text,

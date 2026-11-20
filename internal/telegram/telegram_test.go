@@ -219,8 +219,8 @@ func TestStopEndsTheRun(t *testing.T) {
 	}
 }
 
-// /new starts a conversation without the earlier messages. An answer of
-// the old conversation that had not reached Telegram still does.
+// /new waits until the earlier answers reached the owner, so none is
+// skipped, and then starts a conversation without the earlier messages.
 func TestNewStartsAFreshConversation(t *testing.T) {
 	bot := newFakeBot(t)
 	m := &fakeModel{answers: []string{"Paris.", "Hello."}}
@@ -230,18 +230,100 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 	bot.waitFor(t, "the first answer refused", func() bool { return bot.refused == 1 })
 
 	bot.say(owner, "/new")
-	bot.say(owner, "Hi.")
-	bot.waitFor(t, "three messages", func() bool { return len(bot.sent) == 3 })
+	bot.waitFor(t, "the answer and the refusal of /new", func() bool { return len(bot.sent) == 2 })
 	got := bot.sentMessages()
-	for _, want := range []string{"Paris.", "New conversation.", "Hello."} {
+	for _, want := range []string{"Paris.", "Earlier answers are still being sent. Send /new again once they arrive."} {
 		if !slices.Contains(got, sentMessage{Chat: owner, Text: want}) {
 			t.Errorf("sent %+v, want %q among them", got, want)
 		}
+	}
+
+	bot.say(owner, "/new")
+	bot.say(owner, "Hi.")
+	bot.waitFor(t, "the new conversation's answer", func() bool { return len(bot.sent) == 4 })
+	if got, want := bot.sentMessages()[2:], []sentMessage{{Chat: owner, Text: "New conversation."}, {Chat: owner, Text: "Hello."}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %+v, want %+v", got, want)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if got := m.requests[1].Messages; !reflect.DeepEqual(got, []model.HistoryMessage{model.UserText("Hi.")}) {
 		t.Errorf("the new conversation's first request held %+v, want only %q", got, "Hi.")
+	}
+}
+
+// An answer of only spaces reaches the owner as an empty answer, which
+// Telegram takes, and does not hold up the answers after it.
+func TestBlankAnswerArrivesAsEmpty(t *testing.T) {
+	bot := newFakeBot(t)
+	start(t, bot, newInstall(t, &fakeModel{answers: []string{" \n ", "Paris."}}))
+	bot.say(owner, "Say nothing.")
+	bot.say(owner, "Capital of France?")
+	bot.waitFor(t, "two answers", func() bool { return len(bot.sent) == 2 })
+	want := []sentMessage{{Chat: owner, Text: "(empty answer)"}, {Chat: owner, Text: "Paris."}}
+	if got := bot.sentMessages(); !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %+v, want %+v", got, want)
+	}
+}
+
+// A message Telegram refuses for good is skipped with a note, so the
+// answers after it still arrive.
+func TestMessageRefusedForGoodIsSkipped(t *testing.T) {
+	bot := newFakeBot(t)
+	bot.failSends("empty")
+	start(t, bot, newInstall(t, &fakeModel{answers: []string{"Paris.", "Berlin."}}))
+	bot.say(owner, "Capital of France?")
+	bot.say(owner, "Capital of Germany?")
+	bot.waitFor(t, "the second answer", func() bool {
+		return slices.Contains(bot.sent, sentMessage{Chat: owner, Text: "Berlin."})
+	})
+	if got := bot.sentMessages(); !strings.Contains(got[0].Text, "Telegram refused") {
+		t.Errorf("sent %+v, want a note on the refused message first", got)
+	}
+}
+
+// A message the owner sent while a run went on, and that the run never
+// took because it was stopped, is named in the run's outcome.
+func TestDroppedMessageIsReported(t *testing.T) {
+	bot := newFakeBot(t)
+	m := newStreamModel()
+	start(t, bot, newInstall(t, m))
+	bot.say(owner, "Count forever.")
+	m.pieces <- "1 2 3"
+	bot.waitFor(t, "a draft", func() bool { return len(bot.drafts) > 0 })
+	bot.say(owner, "And in French?")
+	bot.say(owner, "/stop")
+	bot.waitFor(t, "the run's end", func() bool { return len(bot.sent) == 1 })
+	if got := bot.sentMessages()[0].Text; !strings.HasPrefix(got, "Stopped.") || !strings.Contains(got, "And in French?") {
+		t.Errorf("sent %q, want it stopped and naming the message the run never took", got)
+	}
+}
+
+// Only a message that is a command and nothing else is one. Other text
+// that starts with a command goes to the conversation.
+func TestTextAfterACommandGoesToTheModel(t *testing.T) {
+	bot := newFakeBot(t)
+	m := &fakeModel{answers: []string{"ok"}}
+	start(t, bot, newInstall(t, m))
+	bot.say(owner, "/new@otherbot hello")
+	bot.waitFor(t, "an answer", func() bool { return len(bot.sent) == 1 })
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.requests) != 1 {
+		t.Errorf("the model was asked %d times, want once", len(m.requests))
+	}
+}
+
+// A message that may have arrived stays marked as a possible repeat when
+// Telegram refuses the marked copy for a while.
+func TestResentMarkSurvivesARefusal(t *testing.T) {
+	bot := newFakeBot(t)
+	bot.failSends("drop", "limit")
+	start(t, bot, newInstall(t, &fakeModel{answers: []string{"Paris."}}))
+	bot.say(owner, "Capital of France?")
+	bot.waitFor(t, "the answer sent again", func() bool { return len(bot.sent) == 2 })
+	want := []sentMessage{{Chat: owner, Text: "Paris."}, {Chat: owner, Text: "[resent] Paris."}}
+	if got := bot.sentMessages(); !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %+v, want %+v", got, want)
 	}
 }
 

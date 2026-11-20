@@ -10,6 +10,10 @@ A send can fail in a way that leaves its outcome unknown, for example a timeout 
 
 Hermes Agent does the same. Its gateway keeps a "delivery ledger" around each send, sends a reply again after a restart, and marks a reply whose earlier send may have arrived with "♻️ Recovered reply — … may be a duplicate".
 
+Telegram refuses some messages for good with a 400 error, such as a message of only spaces. Sending one again cannot work, and it would hold up every answer after it. The frontend sends a short note in its place and goes on, so such a message is the one exception to at least once.
+
+The frontend sends one conversation's answers before it moves on to the next one. Two quick `/new` commands could therefore make it skip the conversation in between, so `/new` is refused until every answer of the current conversation reached Telegram. Only one process uses `telegram.json`. The frontend holds a flock on `telegram.json.lock` until its last send has finished, so a new process cannot start while an old one may still write the record.
+
 ## Considered Options
 
 - **No record.** An answer whose send failed is lost, and the owner asks again. A laptop that drops its Wi-Fi would lose answers far more often than a crash would.
