@@ -52,13 +52,13 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	var workers sync.WaitGroup
-	sendCtx, stopSending := context.WithCancel(context.Background())
+	stopSending := make(chan struct{})
 	snd := &sender{api: s.api, h: cfg.Harness, state: state, chat: cfg.Owner, wake: s.ended, log: cfg.Log}
-	workers.Go(func() { snd.run(sendCtx) })
+	workers.Go(func() { snd.run(stopSending) })
 
 	err = s.serve(sctx)
 	closeErr := s.close()
-	stopSending()
+	close(stopSending)
 	workers.Wait()
 	if err == nil && errors.Is(context.Cause(sctx), errStopped) {
 		err = closeErr

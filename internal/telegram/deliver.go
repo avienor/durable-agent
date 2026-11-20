@@ -25,8 +25,9 @@ type record struct {
 // progress is how far the outcomes of a conversation's ended runs reached
 // Telegram. They are delivered in order.
 type progress struct {
-	Conv string `json:"conv"` // empty before the first delivery
-	Runs int    `json:"runs"` // ended runs whose outcome reached Telegram
+	Conv    string `json:"conv"`    // empty before the first delivery
+	Runs    int    `json:"runs"`    // ended runs whose outcome reached Telegram
+	Pending bool   `json:"pending"` // a send of run Runs's outcome started, and whether it arrived is unknown
 }
 
 // stateFile is the record and the file that keeps it.
@@ -136,12 +137,17 @@ type sender struct {
 	log   io.Writer
 }
 
-// run delivers outcomes at its start and after each wake, until ctx is done.
-// A failed delivery is tried again after a growing wait.
-func (s *sender) run(ctx context.Context) {
+// resentMarker starts a message that may already have reached the owner.
+const resentMarker = "[resent] "
+
+// run delivers outcomes at its start and after each wake, until stop is
+// closed. A failed delivery is tried again after a growing wait. A send in
+// flight when stop closes is let finish, so that its result is recorded
+// and a restart does not send it again.
+func (s *sender) run(stop <-chan struct{}) {
 	backoff := time.Duration(0)
 	for {
-		if err := s.deliver(ctx); err != nil && ctx.Err() == nil {
+		if err := s.deliver(stop); err != nil {
 			fmt.Fprintln(s.log, "telegram: deliver:", err)
 			backoff = min(max(2*backoff, time.Second), time.Minute)
 		} else {
@@ -152,7 +158,7 @@ func (s *sender) run(ctx context.Context) {
 			retry = time.After(backoff)
 		}
 		select {
-		case <-ctx.Done():
+		case <-stop:
 			return
 		case <-s.wake:
 		case <-retry:
@@ -162,8 +168,13 @@ func (s *sender) run(ctx context.Context) {
 
 // deliver sends the outcome of every ended run of the current conversation
 // that has not reached Telegram, in order, and records each.
-func (s *sender) deliver(ctx context.Context) error {
+func (s *sender) deliver(stop <-chan struct{}) error {
 	for {
+		select {
+		case <-stop:
+			return nil
+		default:
+		}
 		p, current := s.state.delivered(), s.state.current()
 		if p.Conv != current {
 			p = progress{Conv: current}
@@ -188,10 +199,25 @@ func (s *sender) deliver(ctx context.Context) error {
 		if p.Runs >= len(conv.Runs) || conv.Runs[p.Runs].StopReason == "" {
 			return nil
 		}
-		if err := s.api.sendMessage(ctx, s.chat, outcome(conv.Runs[p.Runs])); err != nil {
+		text := outcome(conv.Runs[p.Runs])
+		if p.Pending {
+			text = resentMarker + text
+		}
+		p.Pending = true
+		if err := s.state.setDelivered(p); err != nil {
 			return err
 		}
-		p.Runs++
+		err = s.api.sendMessage(context.Background(), s.chat, text)
+		if _, refused := errors.AsType[*apiError](err); refused {
+			p.Pending = false // Telegram refused it, so it did not reach the owner
+			if err := s.state.setDelivered(p); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return err
+		}
+		p.Runs, p.Pending = p.Runs+1, false
 		if err := s.state.setDelivered(p); err != nil {
 			return err
 		}

@@ -35,7 +35,9 @@ type fakeBot struct {
 	nextMsg   int64
 	confirmed int64 // the highest offset a getUpdates asked with
 	sent      []sentMessage
-	changed   chan struct{} // closed and replaced on every change
+	all       map[int64]json.RawMessage // every update said, by update_id
+	failures  []string                  // how the next sendMessages fail: "refuse" or "drop"
+	changed   chan struct{}             // closed and replaced on every change
 }
 
 type sentMessage struct {
@@ -45,14 +47,15 @@ type sentMessage struct {
 
 func newFakeBot(t *testing.T) *fakeBot {
 	t.Helper()
-	b := &fakeBot{nextID: 100, nextMsg: 1, changed: make(chan struct{})}
+	b := &fakeBot{nextID: 100, nextMsg: 1, all: map[int64]json.RawMessage{}, changed: make(chan struct{})}
 	b.srv = httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(b.srv.Close)
 	return b
 }
 
-// say queues a text message from user in their private chat.
-func (b *fakeBot) say(user int64, text string) {
+// say queues a text message from user in their private chat and returns
+// its update_id.
+func (b *fakeBot) say(user int64, text string) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	id := b.nextID
@@ -71,7 +74,28 @@ func (b *fakeBot) say(user int64, text string) {
 	})
 	b.updates = append(b.updates, u)
 	b.ids = append(b.ids, id)
+	b.all[id] = u
 	b.notify()
+	return id
+}
+
+// replay queues update id again, as Telegram does for an update that a
+// crash kept from being confirmed.
+func (b *fakeBot) replay(id int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.updates = append(b.updates, b.all[id])
+	b.ids = append(b.ids, id)
+	b.notify()
+}
+
+// failSends makes the next sendMessages fail, one for each of how:
+// "refuse" answers ok:false, and "drop" closes the connection after
+// Telegram took the message.
+func (b *fakeBot) failSends(how ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.failures = append(b.failures, how...)
 }
 
 func (b *fakeBot) notify() {
@@ -99,10 +123,26 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(req["chat_id"], &m.Chat)
 		json.Unmarshal(req["text"], &m.Text)
 		b.mu.Lock()
-		b.sent = append(b.sent, m)
+		var fail string
+		if len(b.failures) > 0 {
+			fail, b.failures = b.failures[0], b.failures[1:]
+		}
+		if fail != "refuse" {
+			b.sent = append(b.sent, m)
+		}
 		b.notify()
 		b.mu.Unlock()
-		reply(w, map[string]any{"message_id": 1, "date": 1, "chat": map[string]any{"id": m.Chat, "type": "private"}})
+		switch fail {
+		case "refuse":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": 500, "description": "Internal Server Error"})
+		case "drop":
+			conn, _, _ := w.(http.Hijacker).Hijack()
+			conn.Close()
+		default:
+			reply(w, map[string]any{"message_id": 1, "date": 1, "chat": map[string]any{"id": m.Chat, "type": "private"}})
+		}
 	default:
 		http.Error(w, "unknown method "+method, http.StatusNotFound)
 	}
@@ -120,6 +160,7 @@ func (b *fakeBot) getUpdates(ctx context.Context, offset int64) []json.RawMessag
 		}
 		for len(b.ids) > 0 && b.ids[0] < offset {
 			b.ids, b.updates = b.ids[1:], b.updates[1:]
+			b.notify()
 		}
 		if len(b.updates) > 0 {
 			u := b.updates[0]
@@ -166,7 +207,7 @@ func (b *fakeBot) waitFor(t *testing.T, what string, cond func() bool) {
 // waitConfirmed waits until every update queued so far is confirmed.
 func (b *fakeBot) waitConfirmed(t *testing.T) {
 	t.Helper()
-	b.waitFor(t, "every update to be confirmed", func() bool { return b.confirmed >= b.nextID })
+	b.waitFor(t, "every update to be confirmed", func() bool { return len(b.ids) == 0 })
 }
 
 func (b *fakeBot) sentMessages() []sentMessage {
@@ -215,9 +256,9 @@ func newInstall(t *testing.T, m durable.Model) install {
 	return install{dir: dir, h: h}
 }
 
-// start runs Run against bot until the test ends, and fails the test if
-// Run returns an error.
-func start(t *testing.T, bot *fakeBot, in install) {
+// start runs Run against bot until stop is called or the test ends, and
+// fails the test if Run returns an error.
+func start(t *testing.T, bot *fakeBot, in install) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -230,17 +271,23 @@ func start(t *testing.T, bot *fakeBot, in install) {
 			StateFile: filepath.Join(in.dir, "telegram.json"),
 			apiURL:    bot.srv.URL,
 			pace:      time.Millisecond,
+			Log:       t.Output(),
 		})
 	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("Run: %v", err)
+	var once sync.Once
+	stop = func() {
+		once.Do(func() {
+			cancel()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Errorf("Run: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("Run did not return 10s after its context was cancelled")
 			}
-		case <-time.After(10 * time.Second):
-			t.Error("Run did not return 10s after its context was cancelled")
-		}
-	})
+		})
+	}
+	t.Cleanup(stop)
+	return stop
 }
