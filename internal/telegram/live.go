@@ -11,9 +11,11 @@ import (
 // so a slow Telegram cannot hold up a run.
 type live struct {
 	mu      sync.Mutex
-	draft   string   // the answer so far of the run going on
+	earlier string   // the text of the run's turns before this one, as outcome joins them
+	turn    string   // the text of this turn's attempt so far
 	id      int64    // the run's draft_id; each run gets a new one
-	version int      // changes with every change of draft
+	version int      // changes with every change of the draft
+	ends    int      // runs ended, and conversations replaced, so far
 	notices []string // replies to commands, not yet sent
 	wake    chan struct{}
 }
@@ -22,11 +24,12 @@ func newLive() *live {
 	return &live{id: 1, wake: make(chan struct{}, 1)}
 }
 
-// read returns the draft and its version.
+// read returns the draft, the answer so far of the run going on, and its
+// version.
 func (l *live) read() (text string, id int64, version int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.draft, l.id, l.version
+	return addTurn(l.earlier, l.turn), l.id, l.version
 }
 
 // notice queues a reply to a command. Notices are not recorded, so one a
@@ -70,18 +73,29 @@ func (l *live) readEvents(events <-chan durable.Event) {
 	for ev := range events {
 		switch ev := ev.(type) {
 		case durable.AttemptStarted:
-			if ev.Attempt > 1 { // a retry writes its answer from the start
-				l.change(func() { l.draft = "" })
-			}
+			l.change(func() {
+				if ev.Attempt == 1 { // a new turn; a retry writes its turn's text from the start
+					l.earlier = addTurn(l.earlier, l.turn)
+				}
+				l.turn = ""
+			})
 		case durable.Text:
-			l.change(func() { l.draft += ev.Delta.Text })
+			l.change(func() { l.turn += ev.Delta.Text })
 		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
 			l.newRun()
 		}
 	}
 }
 
-// newRun clears the draft and gives the next run a new draft id.
+// newRun clears the draft and gives the next run a new draft id. It also
+// tells the sender there may be an outcome to deliver.
 func (l *live) newRun() {
-	l.change(func() { l.draft, l.id = "", l.id+1 })
+	l.change(func() { l.earlier, l.turn, l.id, l.ends = "", "", l.id+1, l.ends+1 })
+}
+
+// ended returns how many times newRun was called.
+func (l *live) ended() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ends
 }

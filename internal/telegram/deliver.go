@@ -132,13 +132,16 @@ func syncDir(dir string) error {
 // messages the run never took, so the owner can send them again.
 func outcome(r durable.Run) string {
 	var b strings.Builder
-	switch msg, _ := r.Answer(); r.StopReason {
+	switch r.StopReason {
 	case model.Stop:
-		if text := msg.Text(); strings.TrimSpace(text) != "" {
-			b.WriteString(text)
-		} else {
-			b.WriteString("(empty answer)") // Telegram refuses a blank message
+		var text string
+		for _, turn := range r.Turns { // a turn that called tools has text too
+			text = addTurn(text, turn.Attempts[len(turn.Attempts)-1].Answer.Text())
 		}
+		if text == "" {
+			text = "(empty answer)" // Telegram refuses a blank message
+		}
+		b.WriteString(text)
 	case model.StopAborted:
 		b.WriteString("Stopped.")
 	default:
@@ -154,6 +157,19 @@ func outcome(r durable.Run) string {
 	return b.String()
 }
 
+// addTurn adds a turn's text to the text of the turns before it, as the
+// owner reads an answer that took several turns.
+func addTurn(text, turn string) string {
+	switch {
+	case strings.TrimSpace(turn) == "":
+		return text
+	case text == "":
+		return turn
+	default:
+		return text + "\n\n" + turn
+	}
+}
+
 // sender is the only goroutine that sends to Telegram, and the only writer
 // of the delivery progress.
 type sender struct {
@@ -165,6 +181,8 @@ type sender struct {
 	pace    time.Duration // the least time between two sends
 	log     io.Writer
 	last    time.Time // when the last send started
+	ends    int       // the live ends count the last delivery started from
+	settled bool      // the last delivery finished, and no run ended since
 	shown   int       // the live version the last draft showed
 	draftID int64     // the last draft's draft_id
 	draft   string    // the last draft's text
@@ -180,14 +198,21 @@ const resentMarker = "[resent] "
 const partLimit = 4096 - len(resentMarker)
 
 // run delivers outcomes, then shows the draft, at its start and after each
-// wake, until ctx is done. A failed delivery is tried again after a
+// wake, until ctx is done. A delivery reads the whole conversation, so it
+// runs only at the start, after a run ended and after an error, and not
+// for every piece of a draft. A failed delivery is tried again after a
 // growing wait, or after the wait a 429 asks for. A send of an outcome in
 // flight when ctx ends is let finish, so that its result is recorded and a
 // restart does not send it again.
 func (s *sender) run(ctx context.Context) {
 	backoff := time.Duration(0)
 	for {
-		err := s.deliver(ctx)
+		var err error
+		if ends := s.live.ended(); ends != s.ends || !s.settled {
+			s.ends = ends
+			err = s.deliver(ctx)
+			s.settled = err == nil
+		}
 		if err == nil {
 			err = s.sendNotices(ctx)
 		}

@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/model"
 )
 
@@ -249,6 +250,39 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 	defer m.mu.Unlock()
 	if got := m.requests[1].Messages; !reflect.DeepEqual(got, []model.HistoryMessage{model.UserText("Hi.")}) {
 		t.Errorf("the new conversation's first request held %+v, want only %q", got, "Hi.")
+	}
+}
+
+// An answer that took several turns, because the model called tools in
+// between, reaches the owner whole, as the draft showed it.
+func TestAnswerHoldsEveryTurn(t *testing.T) {
+	bot := newFakeBot(t)
+	start(t, bot, newInstall(t, &fakeModel{answers: []string{"Here is the plan.", "Done."}, calls: 1}))
+	bot.say(owner, "Plan it.")
+	bot.waitFor(t, "the answer", func() bool { return len(bot.sent) == 1 })
+	if got, want := bot.sentMessages()[0].Text, "Here is the plan.\n\nDone."; got != want {
+		t.Errorf("sent %q, want %q", got, want)
+	}
+}
+
+// The draft keeps the text of the turns before, and a retry starts over
+// only its own turn's text.
+func TestDraftKeepsEarlierTurns(t *testing.T) {
+	l := newLive()
+	events := make(chan durable.Event)
+	go func() {
+		for _, ev := range []durable.Event{
+			durable.AttemptStarted{Turn: 1, Attempt: 1}, durable.Text{Delta: model.TextDelta{Text: "Here is the plan."}},
+			durable.AttemptStarted{Turn: 2, Attempt: 1}, durable.Text{Delta: model.TextDelta{Text: "Do"}},
+			durable.AttemptStarted{Turn: 2, Attempt: 2}, durable.Text{Delta: model.TextDelta{Text: "Done."}},
+		} {
+			events <- ev
+		}
+		close(events)
+	}()
+	l.readEvents(events)
+	if got, _, _ := l.read(); got != "Here is the plan.\n\nDone." {
+		t.Errorf("draft %q", got)
 	}
 }
 

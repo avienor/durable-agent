@@ -304,6 +304,7 @@ func (b *fakeBot) sentMessages() []sentMessage {
 type fakeModel struct {
 	mu       sync.Mutex
 	answers  []string
+	calls    int // the first calls answers also call a tool, so a turn follows
 	failWith error
 	requests []model.Request
 }
@@ -321,8 +322,12 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 	}
 	a := f.answers[0]
 	f.answers = f.answers[1:]
-	f.mu.Unlock()
 	msg := model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{model.Text{Text: a}}}
+	if f.calls > 0 {
+		f.calls--
+		msg.Content = append(msg.Content, model.ToolCall{ID: fmt.Sprint("c", len(f.requests)), Name: "nothing", Arguments: "{}"})
+	}
+	f.mu.Unlock()
 	if err := onText(model.TextDelta{Text: a}); err != nil {
 		msg.StopReason = model.StopAborted
 		return msg, err
