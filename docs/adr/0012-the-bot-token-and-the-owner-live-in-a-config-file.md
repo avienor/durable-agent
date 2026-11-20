@@ -2,7 +2,7 @@
 
 `iona telegram` reads the bot's token and the owner's Telegram user ID from `telegram-config.json` in Iona's directory, as `{"token": "...", "owner_id": 123}`. The owner writes it, and Iona never writes it. The delivery record Iona writes is a separate file, `telegram.json` ([ADR-0011](0011-the-telegram-frontend-records-which-answers-reached-telegram.md)).
 
-An owner rarely knows their user ID. With `owner_id` 0 the frontend answers nobody and logs the ID of each sender, so the owner starts it once, writes to the bot, and copies their ID from the log.
+An owner rarely knows their user ID. With `owner_id` 0 the frontend answers nobody and logs the ID of each sender, so the owner starts it once, writes to the bot, and copies their ID from the log. It sends nothing then, so answers still waiting from before stay for the owner rather than go to no chat. A negative `owner_id` is a group's chat ID, and `iona telegram` refuses it.
 
 The token does not come from an environment variable, because the bash tool's commands inherit Iona's environment. A model that runs `env` would put the token in the conversation, and from there in a Telegram message. A file keeps the token out of that accidental path. It does not keep it from a model that reads the file on purpose, because tools run as the owner and Iona's directory is theirs.
 

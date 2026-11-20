@@ -28,10 +28,11 @@ type record struct {
 // progress is how far the outcomes of a conversation's ended runs reached
 // Telegram. They are delivered in order, each as one or more parts.
 type progress struct {
-	Conv    string `json:"conv"`    // empty before the first delivery
-	Runs    int    `json:"runs"`    // ended runs whose outcome reached Telegram
-	Parts   int    `json:"parts"`   // parts of run Runs's outcome that reached Telegram
-	Pending bool   `json:"pending"` // a send of part Parts started, and whether it arrived is unknown
+	Conv    string `json:"conv"`              // empty before the first delivery
+	Runs    int    `json:"runs"`              // ended runs whose outcome reached Telegram
+	Parts   int    `json:"parts"`             // parts of run Runs's outcome that reached Telegram
+	Pending bool   `json:"pending"`           // a send of part Parts started, and whether it arrived is unknown
+	Refused string `json:"refused,omitempty"` // why Telegram refused part Parts for good; a note goes in its place
 }
 
 // stateFile is the record and the file that keeps it.
@@ -316,7 +317,17 @@ func (s *sender) deliver(ctx context.Context) error {
 			continue
 		}
 		parts := split(outcome(conv.Runs[p.Runs]), partLimit)
+		if p.Parts >= len(parts) { // the last part was given up on, or an older version split it into more
+			p = progress{Conv: p.Conv, Runs: p.Runs + 1}
+			if err := s.state.setDelivered(p); err != nil {
+				return err
+			}
+			continue
+		}
 		text := parts[p.Parts]
+		if p.Refused != "" {
+			text = "(Telegram refused a message of this answer: " + p.Refused + ")"
+		}
 		if p.Pending {
 			text = resentMarker + text
 		}
@@ -334,23 +345,30 @@ func (s *sender) deliver(ctx context.Context) error {
 			// A refused copy did not reach the owner, so whether an earlier
 			// one did is as unknown as before.
 			p.Pending = wasPending
-			if ae.Code == http.StatusBadRequest {
-				// Sending it again cannot help. Say so in its place, and
-				// go on with the rest.
+			switch {
+			case ae.Code != http.StatusBadRequest:
+			case p.Refused == "":
+				// Sending it again cannot help. A note takes its place, sent
+				// as the part would have been.
 				fmt.Fprintln(s.log, "telegram: deliver:", err)
-				err = s.api.sendMessage(context.WithoutCancel(ctx), s.chat, "(Telegram refused a message of this answer: "+ae.Description+")")
-				if err != nil {
-					fmt.Fprintln(s.log, "telegram: deliver:", err)
-				}
+				p.Refused, p.Pending = ae.Description, false
 				err = nil
-			} else if err := s.state.setDelivered(p); err != nil {
+			default:
+				fmt.Fprintln(s.log, "telegram: deliver: the note was refused too:", err)
+				p.Parts, p.Pending, p.Refused = p.Parts+1, false, "" // give up on this part, so the rest still arrive
+				err = nil
+			}
+			if err := s.state.setDelivered(p); err != nil {
 				return err
+			}
+			if err == nil {
+				continue
 			}
 		}
 		if err != nil {
 			return err
 		}
-		p.Parts, p.Pending = p.Parts+1, false
+		p.Parts, p.Pending, p.Refused = p.Parts+1, false, ""
 		if p.Parts == len(parts) {
 			p.Runs, p.Parts = p.Runs+1, 0
 		}

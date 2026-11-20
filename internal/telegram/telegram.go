@@ -69,8 +69,10 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.pace == 0 {
 		cfg.pace = time.Second
 	}
-	snd := &sender{api: s.api, h: cfg.Harness, state: state, chat: cfg.Owner, live: s.live, pace: cfg.pace, log: cfg.Log}
-	workers.Go(func() { snd.run(sendCtx) })
+	if cfg.Owner != 0 { // with no owner, answers wait for one rather than go to nobody
+		snd := &sender{api: s.api, h: cfg.Harness, state: state, chat: cfg.Owner, live: s.live, pace: cfg.pace, log: cfg.Log}
+		workers.Go(func() { snd.run(sendCtx) })
+	}
 
 	err = s.serve(sctx)
 	closeErr := s.close()
@@ -249,7 +251,8 @@ func (s *session) handle(a action) error {
 // goes on, because a closed conversation's run would never end. It also
 // refuses until every ended run's outcome reached the owner, so that the
 // sender, which finishes one conversation before it moves on, never skips
-// one that /new replaced.
+// one that /new replaced. A conversation with no runs has nothing to
+// deliver, and the one before it was delivered when it was replaced.
 func (s *session) renew() error {
 	n, busy, err := s.runs()
 	if err != nil {
@@ -259,7 +262,7 @@ func (s *session) renew() error {
 		s.live.notice("An answer is being written. Send /stop first, then /new.")
 		return nil
 	}
-	if p := s.state.delivered(); (p.Conv != "" && p.Conv != s.conv.ID().String()) || p.Runs < n || p.Parts > 0 || p.Pending {
+	if p := s.state.delivered(); n > 0 && (p.Conv != s.conv.ID().String() || p.Runs < n) {
 		s.live.notice("Earlier answers are still being sent. Send /new again once they arrive.")
 		return nil
 	}

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/avienor/iona/internal/durable"
 )
@@ -190,9 +191,9 @@ func classify(u wireUpdate, owner int64) action {
 	// A command is the whole message, perhaps addressed to a bot, as in
 	// "/stop@IonaBot" from a menu. Text after it makes it a message.
 	text := strings.TrimSpace(m.Text)
-	if !strings.ContainsAny(text, " \t\n") {
-		cmd, _, _ := strings.Cut(text, "@")
-		if kind, ok := commands[cmd]; ok {
+	if strings.IndexFunc(text, unicode.IsSpace) < 0 {
+		cmd, bot, at := strings.Cut(text, "@")
+		if kind, ok := commands[cmd]; ok && (!at || bot != "") {
 			return action{kind: kind}
 		}
 	}

@@ -182,6 +182,8 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		var fail string
 		switch {
+		case m.Chat != owner:
+			fail = "nochat" // only the owner ever wrote to the bot
 		case strings.TrimSpace(m.Text) == "":
 			fail = "empty" // Telegram refuses it for good
 		case time.Now().Before(b.limitedUntil):
@@ -193,7 +195,7 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		case "limit":
 			b.limitedUntil = time.Now().Add(limitFor * time.Second)
 			b.tooMany++
-		case "refuse", "empty":
+		case "refuse", "empty", "nochat":
 			b.refused++
 		default:
 			b.sent = append(b.sent, m)
@@ -205,6 +207,8 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 			refuse(w, map[string]any{"ok": false, "error_code": 500, "description": "Internal Server Error"})
 		case "empty":
 			refuse(w, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: message text is empty"})
+		case "nochat":
+			refuse(w, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: chat not found"})
 		case "limit":
 			refuse(w, map[string]any{"ok": false, "error_code": 429, "description": "Too Many Requests: retry after 2", "parameters": map[string]any{"retry_after": limitFor}})
 		case "drop":
@@ -346,6 +350,12 @@ func newInstall(t *testing.T, m durable.Model) install {
 // start runs Run against bot until stop is called or the test ends, and
 // fails the test if Run returns an error.
 func start(t *testing.T, bot *fakeBot, in install) (stop func()) {
+	t.Helper()
+	return startAs(t, bot, in, owner)
+}
+
+// startAs is start with the given owner_id.
+func startAs(t *testing.T, bot *fakeBot, in install, owner int64) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

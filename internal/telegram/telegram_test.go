@@ -239,6 +239,7 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 	}
 
 	bot.say(owner, "/new")
+	bot.waitFor(t, "the switch", func() bool { return len(bot.sent) == 3 })
 	bot.say(owner, "Hi.")
 	bot.waitFor(t, "the new conversation's answer", func() bool { return len(bot.sent) == 4 })
 	if got, want := bot.sentMessages()[2:], []sentMessage{{Chat: owner, Text: "New conversation."}, {Chat: owner, Text: "Hello."}}; !reflect.DeepEqual(got, want) {
@@ -265,11 +266,12 @@ func TestBlankAnswerArrivesAsEmpty(t *testing.T) {
 	}
 }
 
-// A message Telegram refuses for good is skipped with a note, so the
-// answers after it still arrive.
-func TestMessageRefusedForGoodIsSkipped(t *testing.T) {
+// A message Telegram refuses for good is replaced by a note, which is sent
+// as the message would have been, waits included, so the answers after
+// it still arrive.
+func TestMessageRefusedForGoodIsReplaced(t *testing.T) {
 	bot := newFakeBot(t)
-	bot.failSends("empty")
+	bot.failSends("empty", "limit")
 	start(t, bot, newInstall(t, &fakeModel{answers: []string{"Paris.", "Berlin."}}))
 	bot.say(owner, "Capital of France?")
 	bot.say(owner, "Capital of Germany?")
@@ -278,6 +280,47 @@ func TestMessageRefusedForGoodIsSkipped(t *testing.T) {
 	})
 	if got := bot.sentMessages(); !strings.Contains(got[0].Text, "Telegram refused") {
 		t.Errorf("sent %+v, want a note on the refused message first", got)
+	}
+}
+
+// With no owner set, answers waiting from before are kept for the owner
+// rather than sent to nobody.
+func TestNoOwnerKeepsAnswersWaiting(t *testing.T) {
+	bot := newFakeBot(t)
+	in := newInstall(t, &fakeModel{answers: []string{"Paris."}})
+	bot.failSends(slices.Repeat([]string{"refuse"}, 100)...) // the answer waits
+	stop := start(t, bot, in)
+	bot.say(owner, "Capital of France?")
+	bot.waitFor(t, "the answer refused", func() bool { return bot.refused > 0 })
+	stop()
+
+	bot.mu.Lock()
+	bot.failures = nil
+	bot.mu.Unlock()
+	stop = startAs(t, bot, in, 0)
+	time.Sleep(500 * time.Millisecond) // a sender would have tried by now
+	stop()
+
+	start(t, bot, in)
+	bot.waitFor(t, "the answer", func() bool { return len(bot.sent) == 1 })
+	if got := bot.sentMessages()[0].Text; !strings.HasSuffix(got, "Paris.") {
+		t.Errorf("sent %q, want the answer", got)
+	}
+}
+
+// /new right after /new starts another conversation, although the sender
+// has had nothing to deliver from the first new one.
+func TestNewTwice(t *testing.T) {
+	bot := newFakeBot(t)
+	start(t, bot, newInstall(t, &fakeModel{answers: []string{"Paris."}}))
+	bot.say(owner, "Capital of France?")
+	bot.waitFor(t, "the answer", func() bool { return len(bot.sent) == 1 })
+	bot.say(owner, "/new")
+	bot.waitFor(t, "the first switch", func() bool { return len(bot.sent) == 2 })
+	bot.say(owner, "/new")
+	bot.waitFor(t, "the second switch", func() bool { return len(bot.sent) == 3 })
+	if got := bot.sentMessages()[2].Text; got != "New conversation." {
+		t.Errorf("the second /new got %q", got)
 	}
 }
 
@@ -301,15 +344,18 @@ func TestDroppedMessageIsReported(t *testing.T) {
 // Only a message that is a command and nothing else is one. Other text
 // that starts with a command goes to the conversation.
 func TestTextAfterACommandGoesToTheModel(t *testing.T) {
+	texts := []string{"/new@otherbot hello", "/stop@IonaBot\u00a0please", "/new@"}
 	bot := newFakeBot(t)
-	m := &fakeModel{answers: []string{"ok"}}
+	m := &fakeModel{answers: []string{"ok", "ok", "ok"}}
 	start(t, bot, newInstall(t, m))
-	bot.say(owner, "/new@otherbot hello")
-	bot.waitFor(t, "an answer", func() bool { return len(bot.sent) == 1 })
+	for i, text := range texts {
+		bot.say(owner, text)
+		bot.waitFor(t, "an answer to "+text, func() bool { return len(bot.sent) == i+1 })
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.requests) != 1 {
-		t.Errorf("the model was asked %d times, want once", len(m.requests))
+	if len(m.requests) != len(texts) {
+		t.Errorf("the model was asked %d times, want %d", len(m.requests), len(texts))
 	}
 }
 
