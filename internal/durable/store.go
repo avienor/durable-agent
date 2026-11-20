@@ -168,7 +168,7 @@ func waitingInputs(tx *sql.Tx, r run) ([]input, error) {
 // they start the next run, joined before its first turn, so no input is
 // left behind an answer. That run asks next, the model the conversation is
 // open with, which may not be the one r asked. When r ends without an
-// answer, or the user stopped it, they are dropped (ADR-0014). The abort
+// answer, or the user stopped it, they are dropped (ADR-0007). The abort
 // mark is read in tx, since Abort may commit it after the run's goroutine
 // last read the run.
 func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([]input, error) {

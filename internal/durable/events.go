@@ -36,8 +36,8 @@ type (
 		Text  string
 	}
 	InputJoined struct{ Input InputID }
-	// InputDropped reports an input that was never sent: the run ended
-	// without an answer before it joined.
+	// InputDropped reports an input that was never sent: the run failed or
+	// was aborted before it joined.
 	InputDropped struct{ Input InputID }
 	// RunAnswered reports that the model finished an answer, which ends the
 	// run.

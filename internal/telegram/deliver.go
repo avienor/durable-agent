@@ -290,8 +290,9 @@ func (s *sender) showDraft(ctx context.Context) error {
 	return nil
 }
 
-// sendNotices sends the replies to commands. A notice that fails is
-// dropped, unless Telegram asked for a wait.
+// sendNotices sends the replies to commands and forgets them. A notice
+// that fails is lost, and when Telegram asks for a wait, so are the
+// notices after it.
 func (s *sender) sendNotices(ctx context.Context) error {
 	for _, text := range s.live.takeNotices() {
 		if !s.paced(ctx) {

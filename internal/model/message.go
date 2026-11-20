@@ -97,6 +97,7 @@ func (m Message) Text() string {
 	return b.String()
 }
 
+// ToolCalls returns the message's tool calls, in order.
 func (m Message) ToolCalls() []ToolCall {
 	var calls []ToolCall
 	for _, p := range m.Content {

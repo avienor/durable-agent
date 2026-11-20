@@ -5,7 +5,7 @@ Iona commits every text delta before it shows it ([ADR-0003](0003-conversations-
 ## Considered Options
 
 - **`synchronous=FULL`.** Each commit is on disk before it returns, even across a power loss. An answer of 1000 deltas spends about 1.4 seconds of its time in commits, against about 40ms with NORMAL.
-- **The rollback journal instead of WAL.** A writer then blocks readers, so `iona show` would wait for a running answer's commits.
+- **The rollback journal instead of WAL.** Readers can then be blocked while a writer commits, so `iona show` could wait on a running answer's commits.
 
 ## Consequences
 

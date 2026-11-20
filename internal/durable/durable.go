@@ -135,12 +135,12 @@ type Conversation struct {
 // Run is the turns that answered the user's inputs, from the first input
 // until the model finished an answer or the run ended without one.
 type Run struct {
-	Model      string
+	Model      string           // the slug asked
 	StopReason model.StopReason // empty while the run is unfinished
 	Failure    string           // why it ended with error, when no attempt says
 	Turns      []Turn
 	Waiting    []model.Message // inputs stored but not yet joined, while the run is unfinished
-	Dropped    []model.Message // inputs never sent: the run ended without an answer before they joined
+	Dropped    []model.Message // inputs never sent: the run failed or was aborted before they joined
 }
 
 // Turn is one response from the model: the inputs that joined just before
