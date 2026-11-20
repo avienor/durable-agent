@@ -11,9 +11,10 @@ import (
 // so a slow Telegram cannot hold up a run.
 type live struct {
 	mu      sync.Mutex
-	draft   string // the answer so far of the run going on
-	id      int64  // the run's draft_id; each run gets a new one
-	version int    // changes with every change of draft
+	draft   string   // the answer so far of the run going on
+	id      int64    // the run's draft_id; each run gets a new one
+	version int      // changes with every change of draft
+	notices []string // replies to commands, not yet sent
 	wake    chan struct{}
 }
 
@@ -28,11 +29,35 @@ func (l *live) read() (text string, id int64, version int) {
 	return l.draft, l.id, l.version
 }
 
+// notice queues a reply to a command. Notices are not recorded, so one a
+// crash cuts off is lost.
+func (l *live) notice(text string) {
+	l.mu.Lock()
+	l.notices = append(l.notices, text)
+	l.mu.Unlock()
+	l.poke()
+}
+
+// takeNotices returns the queued notices and forgets them.
+func (l *live) takeNotices() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.notices
+	l.notices = nil
+	return n
+}
+
+// change applies f to the draft.
 func (l *live) change(f func()) {
 	l.mu.Lock()
 	f()
 	l.version++
 	l.mu.Unlock()
+	l.poke()
+}
+
+// poke wakes the sender.
+func (l *live) poke() {
 	select {
 	case l.wake <- struct{}{}:
 	default: // a wake is already waiting

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/avienor/iona/internal/durable"
@@ -44,10 +45,14 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	s := &session{cfg: cfg, api: newBotAPI(cfg.apiURL, cfg.Token), state: state, live: newLive()}
 	sctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	if err := s.open(sctx, stop); err != nil {
+	s := &session{cfg: cfg, api: newBotAPI(cfg.apiURL, cfg.Token), state: state, stop: stop, live: newLive()}
+	c, err := s.openConv()
+	if err != nil {
+		return err
+	}
+	if err := s.use(c); err != nil {
 		return err
 	}
 
@@ -71,35 +76,15 @@ func Run(ctx context.Context, cfg Config) error {
 
 // session is the main goroutine's state. Only it touches conv and offset.
 type session struct {
-	cfg    Config
-	api    *botAPI
-	state  *stateFile
-	conv   *durable.Conv
-	reader chan struct{} // closed when conv's reader has returned
-	live   *live         // the reader's news for the sender
-	offset int64         // the next getUpdates offset
-}
-
-// open opens the conversation the state file names, or a new one, records
-// it as current before anything is sent to it, and starts its reader. stop
-// ends the session if the conversation's work stops on its own.
-func (s *session) open(ctx context.Context, stop context.CancelCauseFunc) error {
-	c, err := s.openConv()
-	if err != nil {
-		return err
-	}
-	if err := s.state.setCurrent(c.ID().String()); err != nil {
-		c.Close()
-		return err
-	}
-	s.conv, s.reader = c, make(chan struct{})
-	fmt.Fprintf(s.cfg.Log, "telegram: conversation %s, answering user %d\n", c.ID(), s.cfg.Owner)
-	go func() {
-		defer close(s.reader)
-		s.live.readEvents(c.Events())
-		stop(errStopped)
-	}()
-	return nil
+	cfg     Config
+	api     *botAPI
+	state   *stateFile
+	stop    context.CancelCauseFunc // ends the session, with errStopped when the conversation stopped on its own
+	conv    *durable.Conv
+	reader  chan struct{} // closed when conv's reader has returned
+	closing *atomic.Bool  // set before conv is closed on purpose
+	live    *live         // the reader's news for the sender
+	offset  int64         // the next getUpdates offset
 }
 
 // openConv opens the current conversation. One the state file names but
@@ -118,12 +103,45 @@ func (s *session) openConv() (*durable.Conv, error) {
 	return s.cfg.Harness.Open(durable.ID{}, s.cfg.Model)
 }
 
+// use makes c the current conversation: it records c in the state file
+// before anything is sent to it, and starts its reader.
+func (s *session) use(c *durable.Conv) error {
+	if err := s.state.setCurrent(c.ID().String()); err != nil {
+		c.Close()
+		return err
+	}
+	reader, closing := make(chan struct{}), new(atomic.Bool)
+	s.conv, s.reader, s.closing = c, reader, closing
+	fmt.Fprintf(s.cfg.Log, "telegram: conversation %s, answering user %d\n", c.ID(), s.cfg.Owner)
+	go func() {
+		defer close(reader)
+		s.live.readEvents(c.Events())
+		if !closing.Load() {
+			s.stop(errStopped)
+		}
+	}()
+	return nil
+}
+
 // close closes the conversation, without ending a run going on, and waits
 // for its reader.
 func (s *session) close() error {
+	s.closing.Store(true)
 	err := s.conv.Close()
 	<-s.reader
 	return err
+}
+
+// busy reports whether the conversation has a run going on.
+func (s *session) busy() (bool, error) {
+	conv, err := s.cfg.Harness.Read(s.conv.ID())
+	if errors.Is(err, durable.ErrNotFound) {
+		return false, nil // nothing was sent to it yet
+	}
+	if err != nil {
+		return false, err
+	}
+	return len(conv.Runs) > 0 && conv.Runs[len(conv.Runs)-1].StopReason == "", nil
 }
 
 // serve takes the owner's updates one at a time until ctx is done. Asking
@@ -166,8 +184,46 @@ func (s *session) handle(a action) error {
 	case actSend:
 		_, err := s.conv.Send(a.input)
 		return err
+	case actStart:
+		s.live.notice("Iona is listening. /stop ends the answer being written; /new starts a new conversation.")
+		return nil
+	case actStop:
+		busy, err := s.busy()
+		if err != nil || !busy {
+			s.live.notice("Nothing to stop.")
+			return err
+		}
+		return s.conv.Abort() // the run's end reaches the owner as its outcome
+	case actNew:
+		return s.renew()
 	default:
 		fmt.Fprintln(s.cfg.Log, "telegram: ignored", a.who)
 		return nil
 	}
+}
+
+// renew replaces the conversation with a new one. It refuses while a run
+// goes on, because a closed conversation's run would never end and its
+// outcome would never reach the owner.
+func (s *session) renew() error {
+	busy, err := s.busy()
+	if err != nil {
+		return err
+	}
+	if busy {
+		s.live.notice("An answer is being written. Send /stop first, then /new.")
+		return nil
+	}
+	if err := s.close(); err != nil {
+		return err
+	}
+	c, err := s.cfg.Harness.Open(durable.ID{}, s.cfg.Model)
+	if err != nil {
+		return err
+	}
+	if err := s.use(c); err != nil {
+		return err
+	}
+	s.live.notice("New conversation.")
+	return nil
 }

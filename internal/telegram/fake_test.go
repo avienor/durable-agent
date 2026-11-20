@@ -38,6 +38,7 @@ type fakeBot struct {
 	all          map[int64]json.RawMessage // every update said, by update_id
 	failures     []string                  // how the next sendMessages fail: "refuse", "drop" or "limit"
 	tooMany      int                       // sends refused with 429
+	refused      int                       // sends refused with 500
 	limitedUntil time.Time                 // sends before it are refused with 429
 	drafts       []sentMessage             // sendMessageDraft calls
 	draftGate    chan struct{}             // if not nil, sendMessageDraft answers once it is closed
@@ -62,24 +63,27 @@ func newStreamModel() *streamModel {
 
 func (s *streamModel) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
 	var all strings.Builder
+	answer := func(reason model.StopReason) model.Message {
+		return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: reason, Content: []model.Part{model.Text{Text: all.String()}}}
+	}
 	for {
 		var p string
 		var ok bool
 		select {
 		case p, ok = <-s.pieces:
 		case <-ctx.Done():
-			return model.Message{}, ctx.Err()
+			return answer(model.StopAborted), ctx.Err()
 		}
 		if !ok {
 			break
 		}
 		if err := onText(model.TextDelta{Text: p}); err != nil {
-			return model.Message{}, err
+			return answer(model.StopAborted), err
 		}
 		all.WriteString(p)
 	}
 	close(s.answered)
-	return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{model.Text{Text: all.String()}}}, nil
+	return answer(model.Stop), nil
 }
 
 func newFakeBot(t *testing.T) *fakeBot {
@@ -188,6 +192,7 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 			b.limitedUntil = time.Now().Add(limitFor * time.Second)
 			b.tooMany++
 		case "refuse":
+			b.refused++
 		default:
 			b.sent = append(b.sent, m)
 		}
@@ -298,15 +303,17 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 	f.requests = append(f.requests, req)
 	if len(f.answers) == 0 {
 		f.mu.Unlock()
-		return model.Message{}, fmt.Errorf("fake model: no answer left for request %d", len(f.requests))
+		return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.StopError}, fmt.Errorf("fake model: no answer left for request %d", len(f.requests))
 	}
 	a := f.answers[0]
 	f.answers = f.answers[1:]
 	f.mu.Unlock()
+	msg := model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{model.Text{Text: a}}}
 	if err := onText(model.TextDelta{Text: a}); err != nil {
-		return model.Message{}, err
+		msg.StopReason = model.StopAborted
+		return msg, err
 	}
-	return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{model.Text{Text: a}}}, nil
+	return msg, nil
 }
 
 // install is an Iona directory: its harness and the Telegram state file.

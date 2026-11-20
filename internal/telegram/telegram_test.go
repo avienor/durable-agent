@@ -198,3 +198,49 @@ func TestSlowDraftDoesNotHoldUpModel(t *testing.T) {
 		t.Errorf("sent %q, want %q", got, "1 2 3 4")
 	}
 }
+
+// /stop ends the run going on, and the owner reads that it stopped. With
+// nothing going on, the owner reads that.
+func TestStopEndsTheRun(t *testing.T) {
+	bot := newFakeBot(t)
+	m := newStreamModel()
+	start(t, bot, newInstall(t, m))
+	bot.say(owner, "Count forever.")
+	m.pieces <- "1 2 3"
+	bot.waitFor(t, "a draft", func() bool { return len(bot.drafts) > 0 })
+
+	bot.say(owner, "/stop")
+	bot.waitFor(t, "the run's end", func() bool { return len(bot.sent) == 1 })
+	bot.say(owner, "/stop")
+	bot.waitFor(t, "the second /stop's reply", func() bool { return len(bot.sent) == 2 })
+	want := []sentMessage{{Chat: owner, Text: "Stopped."}, {Chat: owner, Text: "Nothing to stop."}}
+	if got := bot.sentMessages(); !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %+v, want %+v", got, want)
+	}
+}
+
+// /new starts a conversation without the earlier messages. An answer of
+// the old conversation that had not reached Telegram still does.
+func TestNewStartsAFreshConversation(t *testing.T) {
+	bot := newFakeBot(t)
+	m := &fakeModel{answers: []string{"Paris.", "Hello."}}
+	start(t, bot, newInstall(t, m))
+	bot.failSends("refuse")
+	bot.say(owner, "Capital of France?")
+	bot.waitFor(t, "the first answer refused", func() bool { return bot.refused == 1 })
+
+	bot.say(owner, "/new")
+	bot.say(owner, "Hi.")
+	bot.waitFor(t, "three messages", func() bool { return len(bot.sent) == 3 })
+	got := bot.sentMessages()
+	for _, want := range []string{"Paris.", "New conversation.", "Hello."} {
+		if !slices.Contains(got, sentMessage{Chat: owner, Text: want}) {
+			t.Errorf("sent %+v, want %q among them", got, want)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if got := m.requests[1].Messages; !reflect.DeepEqual(got, []model.HistoryMessage{model.UserText("Hi.")}) {
+		t.Errorf("the new conversation's first request held %+v, want only %q", got, "Hi.")
+	}
+}

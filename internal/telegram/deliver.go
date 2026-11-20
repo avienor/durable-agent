@@ -160,6 +160,9 @@ func (s *sender) run(ctx context.Context) {
 	for {
 		err := s.deliver(ctx)
 		if err == nil {
+			err = s.sendNotices(ctx)
+		}
+		if err == nil {
 			err = s.showDraft(ctx)
 		}
 		switch {
@@ -221,17 +224,34 @@ func (s *sender) showDraft(ctx context.Context) error {
 	return nil
 }
 
-// deliver sends the outcome of every ended run of the current conversation
-// that has not reached Telegram, in order and part by part, and records
-// each part.
+// sendNotices sends the replies to commands. A notice that fails is
+// dropped, unless Telegram asked for a wait.
+func (s *sender) sendNotices(ctx context.Context) error {
+	for _, text := range s.live.takeNotices() {
+		if !s.paced(ctx) {
+			return nil
+		}
+		s.last = time.Now()
+		err := s.api.sendMessage(ctx, s.chat, text)
+		if ae, ok := errors.AsType[*apiError](err); ok && ae.RetryAfter > 0 {
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
+			fmt.Fprintln(s.log, "telegram: notice:", err)
+		}
+	}
+	return nil
+}
+
+// deliver sends the outcome of every ended run that has not reached
+// Telegram, in order and part by part, and records each part. It finishes
+// the conversation it was delivering before it moves to the current one,
+// so an answer of a conversation /new replaced still arrives.
 func (s *sender) deliver(ctx context.Context) error {
 	for {
 		p, current := s.state.delivered(), s.state.current()
-		if p.Conv != current {
-			p = progress{Conv: current}
-			if err := s.state.setDelivered(p); err != nil {
-				return err
-			}
+		if p.Conv == "" {
+			p.Conv = current
 		}
 		if p.Conv == "" {
 			return nil
@@ -241,14 +261,18 @@ func (s *sender) deliver(ctx context.Context) error {
 			return err
 		}
 		conv, err := s.h.Read(id)
-		if errors.Is(err, durable.ErrNotFound) {
-			return nil // no input stored yet
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, durable.ErrNotFound) { // not found: no input stored yet
 			return err
 		}
 		if p.Runs >= len(conv.Runs) || conv.Runs[p.Runs].StopReason == "" {
-			return nil
+			if p.Conv == current {
+				return nil
+			}
+			// The conversation is closed, so its runs are done.
+			if err := s.state.setDelivered(progress{Conv: current}); err != nil {
+				return err
+			}
+			continue
 		}
 		parts := split(outcome(conv.Runs[p.Runs]), partLimit)
 		text := parts[p.Parts]

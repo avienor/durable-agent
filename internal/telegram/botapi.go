@@ -161,7 +161,14 @@ type actionKind int
 const (
 	actIgnore actionKind = iota // not the owner's private chat, or not a message
 	actSend                     // the owner's text
+	actStart                    // /start, which Telegram sends when the owner opens the chat
+	actStop                     // /stop: end the run going on
+	actNew                      // /new: start a new conversation
 )
+
+// commands are the owner's commands. Any other text, a slash or not, goes
+// to the conversation.
+var commands = map[string]actionKind{"/start": actStart, "/stop": actStop, "/new": actNew}
 
 // classify turns an update into an action. It is the only place that checks
 // the sender, so nothing from anyone but the owner reaches a conversation.
@@ -179,6 +186,10 @@ func classify(u wireUpdate, owner int64) action {
 	}
 	if strings.TrimSpace(m.Text) == "" {
 		return action{kind: actIgnore, who: "the owner, a message with no text"}
+	}
+	cmd, _, _ := strings.Cut(strings.TrimSpace(m.Text), "@") // "/stop@IonaBot" in a menu
+	if kind, ok := commands[cmd]; ok {
+		return action{kind: kind}
 	}
 	return action{kind: actSend, input: durable.Input{
 		Text: m.Text,
