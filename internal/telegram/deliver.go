@@ -142,8 +142,11 @@ type sender struct {
 	live  *live
 	pace  time.Duration // the least time between two sends
 	log   io.Writer
-	last  time.Time // when the last send started
-	shown int       // the live version the last draft showed
+	last    time.Time // when the last send started
+	shown   int       // the live version the last draft showed
+	draftID int64     // the last draft's draft_id
+	draft   string    // the last draft's text
+	draftAt time.Time // when the last draft was sent
 }
 
 // resentMarker starts a message that may already have reached the owner.
@@ -204,9 +207,15 @@ func (s *sender) paced(ctx context.Context) bool {
 	}
 }
 
+// draftRefresh is how often a draft that did not change is sent again.
+// Telegram drops a draft about 30 seconds after its last update.
+const draftRefresh = 15 * time.Second
+
 // showDraft shows the answer so far of the run going on, if it changed
-// since the last draft. A draft that fails is skipped, unless Telegram
-// asked for a wait.
+// since the last draft. An answer longer than one message shows only its
+// first part, ending in "…", so the draft never starts over; that draft is
+// sent again now and then while the answer goes on, so it does not fade. A
+// draft that fails is skipped, unless Telegram asked for a wait.
 func (s *sender) showDraft(ctx context.Context) error {
 	if _, _, version := s.live.read(); version == s.shown || !s.paced(ctx) {
 		return nil
@@ -217,8 +226,15 @@ func (s *sender) showDraft(ctx context.Context) error {
 		return nil
 	}
 	parts := split(text, partLimit)
-	s.last = time.Now()
-	err := s.api.sendMessageDraft(ctx, s.chat, id, parts[len(parts)-1])
+	if len(parts) > 1 {
+		parts[0] += "…"
+	}
+	if id == s.draftID && parts[0] == s.draft && time.Since(s.draftAt) < draftRefresh {
+		return nil // frozen at the first part, and still showing
+	}
+	s.draftID, s.draft, s.draftAt = id, parts[0], time.Now()
+	s.last = s.draftAt
+	err := s.api.sendMessageDraft(ctx, s.chat, id, parts[0])
 	if ae, ok := errors.AsType[*apiError](err); ok && ae.RetryAfter > 0 {
 		return err
 	}

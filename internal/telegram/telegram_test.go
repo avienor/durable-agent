@@ -259,3 +259,29 @@ func TestUsageLimitFailureLinksUsage(t *testing.T) {
 		t.Errorf("sent %q, want it to hold %q and %q", got, limit.Error(), model.UsageURL)
 	}
 }
+
+// A draft of an answer too long for one message never starts over: past
+// the first part it stays at that part, marked as going on.
+func TestLongDraftDoesNotRewind(t *testing.T) {
+	bot := newFakeBot(t)
+	m := newStreamModel()
+	start(t, bot, newInstall(t, m))
+	bot.say(owner, "Write a lot.")
+	first, rest := strings.Repeat("a", 4000), strings.Repeat("b", 500)
+	m.pieces <- first
+	bot.waitFor(t, "a draft", func() bool { return len(bot.drafts) > 0 })
+	m.pieces <- rest
+	bot.waitFor(t, "a draft past the first part", func() bool {
+		return strings.HasSuffix(bot.drafts[len(bot.drafts)-1].Text, "…")
+	})
+	close(m.pieces)
+	bot.waitFor(t, "the answer", func() bool { return len(bot.sent) == 2 })
+
+	bot.mu.Lock()
+	defer bot.mu.Unlock()
+	for _, d := range bot.drafts {
+		if !strings.HasPrefix(first+rest, strings.TrimSuffix(d.Text, "…")) {
+			t.Errorf("a draft of %d bytes is not the start of the answer", len(d.Text))
+		}
+	}
+}
