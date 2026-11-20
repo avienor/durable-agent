@@ -135,13 +135,13 @@ func outcome(r durable.Run) string {
 // sender is the only goroutine that sends to Telegram, and the only writer
 // of the delivery progress.
 type sender struct {
-	api   *botAPI
-	h     *durable.Harness
-	state *stateFile
-	chat  int64
-	live  *live
-	pace  time.Duration // the least time between two sends
-	log   io.Writer
+	api     *botAPI
+	h       *durable.Harness
+	state   *stateFile
+	chat    int64
+	live    *live
+	pace    time.Duration // the least time between two sends
+	log     io.Writer
 	last    time.Time // when the last send started
 	shown   int       // the live version the last draft showed
 	draftID int64     // the last draft's draft_id
