@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Every check a commit must pass. Runs as the pre-commit hook once
+# `git config core.hooksPath .githooks` is set in the clone.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+unformatted=$(gofmt -l .)
+if [ -n "$unformatted" ]; then
+	echo "gofmt -w needed:" >&2
+	echo "$unformatted" >&2
+	exit 1
+fi
+go vet ./...
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
+go test -race ./...
