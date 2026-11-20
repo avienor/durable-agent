@@ -669,7 +669,10 @@ func serveTelegram(ctx context.Context) (err error) {
 	if cfg.Token == "" {
 		return fmt.Errorf("%s has no token", path)
 	}
-	if cfg.Owner == 0 {
+	switch {
+	case cfg.Owner < 0: // a group's chat ID; answers would go to the group
+		return fmt.Errorf("%s: owner_id %d is a group's ID; use your own user ID, which the log shows with owner_id 0", path, cfg.Owner)
+	case cfg.Owner == 0:
 		fmt.Fprintln(os.Stderr, "iona: owner_id is 0, so nobody is answered; each sender's user ID is logged")
 	}
 
