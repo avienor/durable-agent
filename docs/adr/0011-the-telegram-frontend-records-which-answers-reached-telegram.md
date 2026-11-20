@@ -1,0 +1,16 @@
+# The Telegram frontend records which answers reached Telegram, in a file of its own
+
+When a run ends with an answer, the Telegram frontend sends the answer with `sendMessage`. If the process dies before that, or the laptop is offline, the answer is stored but the owner never sees it. Opening the conversation again does not show it either, because the run has ended and only an unfinished run goes on.
+
+So the frontend keeps a record. After Telegram accepts the last message of an answer, the frontend writes down that this run's answer reached Telegram. When it starts, and when sending works again after a failure, it reads the conversation with `Harness.Read` and sends every answer that came after the recorded one.
+
+Sending a message and writing the record can never be one commit, because Telegram stores one and Iona the other. The record therefore lives in a file of the frontend's own, `telegram.json` in Iona's directory, written to a temporary file and renamed into place. It also holds the current conversation's ID ([ADR-0010](0010-the-owner-has-one-conversation-that-never-resets-on-its-own.md)). The core does not change ([ADR-0001](0001-core-is-a-library.md)).
+
+A send can fail in a way that leaves its outcome unknown, for example a timeout after Telegram received the request. The Bot API has no key that makes a repeated `sendMessage` safe. The frontend then sends the answer again, with a short note at its start that it may be a repeat. Each answer reaches the owner at least once.
+
+Hermes Agent does the same. Its gateway keeps a "delivery ledger" around each send, sends a reply again after a restart, and marks a reply whose earlier send may have arrived with "♻️ Recovered reply — … may be a duplicate".
+
+## Considered Options
+
+- **No record.** An answer whose send failed is lost, and the owner asks again. A laptop that drops its Wi-Fi would lose answers far more often than a crash would.
+- **A record in the core.** `Conv` would store, for each frontend, which runs it has shown. It would need to know about frontends, no second frontend needs this today, and it would not make sending and recording one commit.
