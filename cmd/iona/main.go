@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,15 +16,17 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/avienor/iona/internal/auth"
 	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/home"
 	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/internal/telegram"
 	"github.com/avienor/iona/internal/tool"
 )
 
-const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
+const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id | iona telegram"
 
 // defaultModel is the model a new conversation asks without -model: the one in
 // OpenAI's plan-usage example. iona models lists the others.
@@ -42,7 +45,7 @@ func run(args []string) error {
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
-	case "login", "logout", "models":
+	case "login", "logout", "models", "telegram":
 		if len(rest) != 0 {
 			return errors.New(usage)
 		}
@@ -72,6 +75,8 @@ func run(args []string) error {
 		return show(rest[0])
 	case "resume":
 		return resume(ctx, rest[0])
+	case "telegram":
+		return serveTelegram(ctx)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}
@@ -632,6 +637,55 @@ func client() (*model.Client, error) {
 		return nil, err
 	}
 	return model.New(auth.NewStore(dir).AccessToken), nil
+}
+
+// telegramConfig is telegram-config.json in Iona's directory.
+type telegramConfig struct {
+	Token string `json:"token"`    // the bot's token, from BotFather
+	Owner int64  `json:"owner_id"` // the owner's Telegram user ID; 0 answers nobody
+}
+
+// serveTelegram answers the owner on Telegram until Ctrl-C or SIGTERM. New
+// conversations' tools run in the current directory.
+func serveTelegram(ctx context.Context) (err error) {
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM) // how systemd stops a service
+	defer stop()
+	dir, err := home.Dir()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "telegram-config.json")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no %s; write it with {\"token\": \"<from BotFather>\", \"owner_id\": 0}, start iona telegram, write to the bot, and set owner_id to the user ID the log shows", path)
+	}
+	if err != nil {
+		return err
+	}
+	var cfg telegramConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if cfg.Token == "" {
+		return fmt.Errorf("%s has no token", path)
+	}
+	if cfg.Owner == 0 {
+		fmt.Fprintln(os.Stderr, "iona: owner_id is 0, so nobody is answered; each sender's user ID is logged")
+	}
+
+	h, err := harness()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, h.Close()) }()
+	return telegram.Run(ctx, telegram.Config{
+		Token:     cfg.Token,
+		Owner:     cfg.Owner,
+		Harness:   h,
+		Model:     defaultModel,
+		StateFile: filepath.Join(dir, "telegram.json"),
+		Log:       os.Stderr,
+	})
 }
 
 // openBrowser prints url, then tries to open it in the default browser.
