@@ -28,16 +28,18 @@ const (
 type fakeBot struct {
 	srv *httptest.Server
 
-	mu        sync.Mutex
-	updates   []json.RawMessage // not yet confirmed, in order
-	ids       []int64           // their update_ids
-	nextID    int64
-	nextMsg   int64
-	confirmed int64 // the highest offset a getUpdates asked with
-	sent      []sentMessage
-	all       map[int64]json.RawMessage // every update said, by update_id
-	failures  []string                  // how the next sendMessages fail: "refuse" or "drop"
-	changed   chan struct{}             // closed and replaced on every change
+	mu           sync.Mutex
+	updates      []json.RawMessage // not yet confirmed, in order
+	ids          []int64           // their update_ids
+	nextID       int64
+	nextMsg      int64
+	confirmed    int64 // the highest offset a getUpdates asked with
+	sent         []sentMessage
+	all          map[int64]json.RawMessage // every update said, by update_id
+	failures     []string                  // how the next sendMessages fail: "refuse", "drop" or "limit"
+	tooMany      int                       // sends refused with 429
+	limitedUntil time.Time                 // sends before it are refused with 429
+	changed      chan struct{}             // closed and replaced on every change
 }
 
 type sentMessage struct {
@@ -124,19 +126,27 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		json.Unmarshal(req["text"], &m.Text)
 		b.mu.Lock()
 		var fail string
-		if len(b.failures) > 0 {
+		switch {
+		case time.Now().Before(b.limitedUntil):
+			fail = "limit"
+		case len(b.failures) > 0:
 			fail, b.failures = b.failures[0], b.failures[1:]
 		}
-		if fail != "refuse" {
+		switch fail {
+		case "limit":
+			b.limitedUntil = time.Now().Add(limitFor * time.Second)
+			b.tooMany++
+		case "refuse":
+		default:
 			b.sent = append(b.sent, m)
 		}
 		b.notify()
 		b.mu.Unlock()
 		switch fail {
 		case "refuse":
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error_code": 500, "description": "Internal Server Error"})
+			refuse(w, map[string]any{"ok": false, "error_code": 500, "description": "Internal Server Error"})
+		case "limit":
+			refuse(w, map[string]any{"ok": false, "error_code": 429, "description": "Too Many Requests: retry after 2", "parameters": map[string]any{"retry_after": limitFor}})
 		case "drop":
 			conn, _, _ := w.(http.Hijacker).Hijack()
 			conn.Close()
@@ -146,6 +156,15 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "unknown method "+method, http.StatusNotFound)
 	}
+}
+
+// limitFor is the retry_after, in seconds, of the fake's flood limit.
+const limitFor = 2
+
+func refuse(w http.ResponseWriter, body map[string]any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(body["error_code"].(int))
+	json.NewEncoder(w).Encode(body)
 }
 
 // getUpdates confirms every update below offset and returns the first one

@@ -53,7 +53,10 @@ func Run(ctx context.Context, cfg Config) error {
 
 	var workers sync.WaitGroup
 	stopSending := make(chan struct{})
-	snd := &sender{api: s.api, h: cfg.Harness, state: state, chat: cfg.Owner, wake: s.ended, log: cfg.Log}
+	if cfg.pace == 0 {
+		cfg.pace = time.Second
+	}
+	snd := &sender{api: s.api, h: cfg.Harness, state: state, chat: cfg.Owner, wake: s.ended, pace: cfg.pace, log: cfg.Log}
 	workers.Go(func() { snd.run(stopSending) })
 
 	err = s.serve(sctx)

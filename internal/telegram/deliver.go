@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/model"
@@ -23,11 +24,12 @@ type record struct {
 }
 
 // progress is how far the outcomes of a conversation's ended runs reached
-// Telegram. They are delivered in order.
+// Telegram. They are delivered in order, each as one or more parts.
 type progress struct {
 	Conv    string `json:"conv"`    // empty before the first delivery
 	Runs    int    `json:"runs"`    // ended runs whose outcome reached Telegram
-	Pending bool   `json:"pending"` // a send of run Runs's outcome started, and whether it arrived is unknown
+	Parts   int    `json:"parts"`   // parts of run Runs's outcome that reached Telegram
+	Pending bool   `json:"pending"` // a send of part Parts started, and whether it arrived is unknown
 }
 
 // stateFile is the record and the file that keeps it.
@@ -134,22 +136,33 @@ type sender struct {
 	state *stateFile
 	chat  int64
 	wake  <-chan struct{}
+	pace  time.Duration // the least time between two sends
 	log   io.Writer
+	last  time.Time // when the last send started
 }
 
 // resentMarker starts a message that may already have reached the owner.
 const resentMarker = "[resent] "
 
+// partLimit is the most UTF-16 units of an outcome one message carries.
+// Telegram takes 4096, and the rest is room for resentMarker, so that an
+// outcome splits the same way whether or not a part is marked.
+const partLimit = 4096 - len(resentMarker)
+
 // run delivers outcomes at its start and after each wake, until stop is
-// closed. A failed delivery is tried again after a growing wait. A send in
-// flight when stop closes is let finish, so that its result is recorded
-// and a restart does not send it again.
+// closed. A failed delivery is tried again after a growing wait, or after
+// the wait a 429 asks for. A send in flight when stop closes is let
+// finish, so that its result is recorded and a restart does not send it
+// again.
 func (s *sender) run(stop <-chan struct{}) {
 	backoff := time.Duration(0)
 	for {
 		if err := s.deliver(stop); err != nil {
 			fmt.Fprintln(s.log, "telegram: deliver:", err)
 			backoff = min(max(2*backoff, time.Second), time.Minute)
+			if ae, ok := errors.AsType[*apiError](err); ok {
+				backoff = max(backoff, ae.RetryAfter)
+			}
 		} else {
 			backoff = 0
 		}
@@ -161,20 +174,23 @@ func (s *sender) run(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-s.wake:
+			if backoff > 0 {
+				select { // a wake does not cut the wait short
+				case <-stop:
+					return
+				case <-retry:
+				}
+			}
 		case <-retry:
 		}
 	}
 }
 
 // deliver sends the outcome of every ended run of the current conversation
-// that has not reached Telegram, in order, and records each.
+// that has not reached Telegram, in order and part by part, and records
+// each part.
 func (s *sender) deliver(stop <-chan struct{}) error {
 	for {
-		select {
-		case <-stop:
-			return nil
-		default:
-		}
 		p, current := s.state.delivered(), s.state.current()
 		if p.Conv != current {
 			p = progress{Conv: current}
@@ -199,14 +215,21 @@ func (s *sender) deliver(stop <-chan struct{}) error {
 		if p.Runs >= len(conv.Runs) || conv.Runs[p.Runs].StopReason == "" {
 			return nil
 		}
-		text := outcome(conv.Runs[p.Runs])
+		parts := split(outcome(conv.Runs[p.Runs]), partLimit)
+		text := parts[p.Parts]
 		if p.Pending {
 			text = resentMarker + text
+		}
+		select {
+		case <-stop:
+			return nil
+		case <-time.After(time.Until(s.last.Add(s.pace))):
 		}
 		p.Pending = true
 		if err := s.state.setDelivered(p); err != nil {
 			return err
 		}
+		s.last = time.Now()
 		err = s.api.sendMessage(context.Background(), s.chat, text)
 		if _, refused := errors.AsType[*apiError](err); refused {
 			p.Pending = false // Telegram refused it, so it did not reach the owner
@@ -217,9 +240,42 @@ func (s *sender) deliver(stop <-chan struct{}) error {
 		if err != nil {
 			return err
 		}
-		p.Runs, p.Pending = p.Runs+1, false
+		p.Parts, p.Pending = p.Parts+1, false
+		if p.Parts == len(parts) {
+			p.Runs, p.Parts = p.Runs+1, 0
+		}
 		if err := s.state.setDelivered(p); err != nil {
 			return err
 		}
 	}
+}
+
+// split cuts text into parts of at most limit UTF-16 units, the unit
+// Telegram counts in. A part ends after its last newline when that keeps it
+// over half the limit, and never inside a character.
+func split(text string, limit int) []string {
+	var parts []string
+	for text != "" {
+		units, end, newline := 0, len(text), -1
+		for i, r := range text {
+			n := utf16.RuneLen(r)
+			if n < 0 {
+				n = 1 // an invalid rune is sent as U+FFFD
+			}
+			if units+n > limit {
+				end = i
+				break
+			}
+			units += n
+			if r == '\n' && units > limit/2 {
+				newline = i + 1
+			}
+		}
+		if end < len(text) && newline > 0 {
+			end = newline
+		}
+		parts = append(parts, text[:end])
+		text = text[end:]
+	}
+	return parts
 }
