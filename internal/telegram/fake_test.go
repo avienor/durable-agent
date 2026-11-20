@@ -291,19 +291,25 @@ func (b *fakeBot) sentMessages() []sentMessage {
 	return slices.Clone(b.sent)
 }
 
-// fakeModel answers each turn with the next scripted answer.
+// fakeModel answers each turn with the next scripted answer, or fails it
+// with failWith if that is set.
 type fakeModel struct {
 	mu       sync.Mutex
 	answers  []string
+	failWith error
 	requests []model.Request
 }
 
 func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
-	if len(f.answers) == 0 {
+	if f.failWith != nil || len(f.answers) == 0 {
 		f.mu.Unlock()
-		return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.StopError}, fmt.Errorf("fake model: no answer left for request %d", len(f.requests))
+		err := f.failWith
+		if err == nil {
+			err = fmt.Errorf("fake model: no answer left for request %d", len(f.requests))
+		}
+		return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.StopError}, err
 	}
 	a := f.answers[0]
 	f.answers = f.answers[1:]

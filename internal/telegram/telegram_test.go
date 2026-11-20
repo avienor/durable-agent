@@ -244,3 +244,18 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 		t.Errorf("the new conversation's first request held %+v, want only %q", got, "Hi.")
 	}
 }
+
+// A run that failed because the plan's usage ran out tells the owner why,
+// and where to see the usage.
+func TestUsageLimitFailureLinksUsage(t *testing.T) {
+	bot := newFakeBot(t)
+	limit := &model.Error{HTTPStatus: 429, Code: "subscription_sharing_usage_limit_exceeded"}
+	start(t, bot, newInstall(t, &fakeModel{failWith: limit}))
+	bot.say(owner, "Capital of France?")
+	bot.waitFor(t, "the failure", func() bool { return len(bot.sent) == 1 })
+
+	got := bot.sentMessages()[0].Text
+	if !strings.Contains(got, limit.Error()) || !strings.Contains(got, model.UsageURL) {
+		t.Errorf("sent %q, want it to hold %q and %q", got, limit.Error(), model.UsageURL)
+	}
+}

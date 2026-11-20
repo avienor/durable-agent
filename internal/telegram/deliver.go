@@ -124,7 +124,11 @@ func outcome(r durable.Run) string {
 	case model.StopAborted:
 		return "Stopped."
 	default:
-		return "Failed: " + r.Failure
+		why, kind := r.Failed()
+		if kind == durable.FailureUsageLimit {
+			return "Failed: " + why + "\nSee your usage at " + model.UsageURL
+		}
+		return "Failed: " + why
 	}
 }
 
