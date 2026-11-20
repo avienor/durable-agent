@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// signedIn returns a store holding tokens that expire after left.
 func signedIn(t *testing.T, left time.Duration) Store {
 	s := registered(t, "oaiapp_test")
 	err := s.saveTokens(Tokens{
@@ -26,8 +25,6 @@ func signedIn(t *testing.T, left time.Duration) Store {
 	return s
 }
 
-// replyServer fakes the token endpoint answering every request with status
-// and body.
 func replyServer(t *testing.T, status int, body string) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -24,9 +24,9 @@ type attemptState struct {
 	ended   bool
 	reason  model.StopReason // empty while open
 	failure string
-	kind    FailureKind // failure's kind
-	retryAt time.Time   // when the next attempt may start; zero if none follows
-	calls   []callState // the tool calls in its message, in order
+	kind    FailureKind
+	retryAt time.Time // when the next attempt may start; zero if none follows
+	calls   []callState
 }
 
 // closesTurn reports whether a turn ends with this attempt and the next
@@ -70,7 +70,6 @@ func (s runState) position(i int) (turn, nth int) {
 	return turn, i - first + 1
 }
 
-// A step is what an unfinished run does next.
 type step interface{ isStep() }
 
 type (
@@ -81,14 +80,12 @@ type (
 		n  int
 		at time.Time
 	}
-	// runTools runs the calls of the attempt that have no result.
 	runTools struct{ attempt attemptState }
 	// startTurn starts attempt n, the first of a new turn.
 	startTurn struct{ n int }
 	// limitReached ends the run: it has had its turns.
 	limitReached struct{ turns int }
-	// finishAbort ends a run the user stopped.
-	finishAbort struct{}
+	finishAbort  struct{}
 )
 
 func (sendAttempt) isStep()  {}
@@ -206,8 +203,6 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 	}
 }
 
-// ending returns the event for a run whose last attempt stopped as msg did,
-// with err.
 func ending(msg model.Message, err error) Event {
 	switch {
 	case err == nil:

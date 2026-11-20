@@ -15,8 +15,6 @@ var (
 	errAborted = errors.New("aborted by the user")
 )
 
-// closed reports whether ctx was cancelled because the conversation was
-// closed.
 func closed(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), errClosed)
 }
@@ -275,7 +273,6 @@ func (c *Conv) emit(ev Event) error {
 	}
 }
 
-// frontend is how a run reaches the frontend that has its conversation open.
 type frontend struct {
 	emit func(Event) error
 	// wake fires when Send has stored an input, so that a run waiting on
@@ -323,8 +320,6 @@ func (h *Harness) reportJoined(r run, n int, emit func(Event) error) error {
 	})
 }
 
-// reportDropped gives emit an InputDropped for each input of r, which has
-// ended, that was dropped.
 func (h *Harness) reportDropped(r run, emit func(Event) error) error {
 	return h.reportInputs(r, emit, func(in input) Event {
 		if in.state != inputDropped {
@@ -334,8 +329,6 @@ func (h *Harness) reportDropped(r run, emit func(Event) error) error {
 	})
 }
 
-// reportInputs gives emit the event that event returns for each input of r,
-// in the order they were sent, skipping those it returns nil for.
 func (h *Harness) reportInputs(r run, emit func(Event) error, event func(input) Event) error {
 	ins, err := h.inputs(r.id)
 	if err != nil {

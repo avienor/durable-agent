@@ -40,7 +40,6 @@ const (
 
 var errNoPlanUsage = errors.New("ChatGPT plan usage was not granted")
 
-// Tokens is what a sign-in grants.
 type Tokens struct {
 	// ClientID is the client OpenAI issued at registration. Refreshing and
 	// signing in again need it. Store keeps it in its own file, not in
@@ -58,13 +57,11 @@ func NewHostID() string {
 	return "urn:uuid:" + uuid.NewV4().String()
 }
 
-// LoginOptions configures Store.Login.
 type LoginOptions struct {
 	// AgentName is shown to the user on OpenAI's consent screen when a new
 	// client is registered.
 	AgentName string
-	// OpenURL shows the user the authorization URL, for example by opening a browser.
-	OpenURL func(url string)
+	OpenURL   func(url string)
 
 	// Store.Login fills these in from the store.
 	hostID string
@@ -85,8 +82,6 @@ func (s Store) Login(ctx context.Context, opts LoginOptions) error {
 	return s.login(ctx, opts, callbackAddr, tokenURL)
 }
 
-// login is Login with the callback address and token endpoint as parameters,
-// so tests can run it against fakes.
 func (s Store) login(ctx context.Context, opts LoginOptions, addr, tokenURL string) error {
 	var err error
 	if opts.hostID, err = s.HostID(); err != nil {
@@ -232,7 +227,6 @@ func exchangeCode(ctx context.Context, tokenURL, clientID, code, verifier, redir
 	return tr.tokens(clientID, time.Now())
 }
 
-// tokenResponse is the token endpoint's JSON reply.
 type tokenResponse struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`

@@ -14,7 +14,6 @@ import (
 // This file reads and writes runs. Each function that changes state is one
 // commit, so a crash leaves a state that load and next understand.
 
-// run is a stored run, as the harness needs it to send the run's request.
 type run struct {
 	id      int64
 	ordinal int
@@ -32,7 +31,6 @@ const (
 	inputDropped inputState = "dropped"
 )
 
-// input is a stored user input of a run.
 type input struct {
 	id    int64
 	text  string
@@ -40,7 +38,6 @@ type input struct {
 	after int // the attempt it joined after; 0 when it joined before the first turn
 }
 
-// querier is the database or a transaction.
 type querier interface {
 	Exec(query string, args ...any) (sql.Result, error)
 	Query(query string, args ...any) (*sql.Rows, error)
@@ -118,7 +115,6 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 	return r, stored, tx.Commit()
 }
 
-// keyed finds the input of conversation id with key, and its run.
 func keyed(q querier, id ID, key string) (r run, in InputID, found bool, err error) {
 	err = q.QueryRow(`SELECT runs.id, runs.ordinal, runs.model, inputs.id FROM inputs JOIN runs ON runs.id = inputs.run_id
 		WHERE runs.conversation_id = ? AND inputs.key = ?`, id.s, key).
@@ -230,8 +226,6 @@ func (h *Harness) workdir(id ID) (string, error) {
 	return dir, err
 }
 
-// openRun returns the conversation's unfinished run, or false if every run
-// has ended.
 func (h *Harness) openRun(id ID) (run, bool, error) {
 	return openRun(h.db, id)
 }
@@ -391,7 +385,6 @@ func (h *Harness) endRun(r run, reason model.StopReason, failure string) ([]inpu
 	return settled, tx.Commit()
 }
 
-// abortRequested reports whether the user has stopped r.
 func abortRequested(q querier, r run) (bool, error) {
 	var aborting bool
 	err := q.QueryRow(`SELECT abort_requested_ms IS NOT NULL FROM run_control WHERE run_id = ?`, r.id).Scan(&aborting)
@@ -666,7 +659,6 @@ func (h *Harness) recover(r run, f *frontend) (Event, error) {
 	return nil, nil
 }
 
-// load reads r as stored.
 func (h *Harness) load(r run) (runState, error) {
 	s := runState{run: r}
 	err := h.db.QueryRow(`SELECT max_turns, abort_requested_ms IS NOT NULL FROM run_control WHERE run_id = ?`, r.id).
@@ -858,8 +850,6 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 	return msgs, nil
 }
 
-// message puts together the assistant message of attempt n of run: its text
-// from deltas, its opaque data from parts, and its tool calls.
 func (h *Harness) message(run int64, n int, slug string, reason model.StopReason) (model.Message, error) {
 	texts := map[int]*strings.Builder{}
 	opaque := map[int]string{}

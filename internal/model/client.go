@@ -23,7 +23,7 @@ type Request struct {
 	Model        string
 	Instructions string
 	Messages     []HistoryMessage // the whole history, read-only during Turn
-	Tools        []ToolSpec       // the tools the model may call
+	Tools        []ToolSpec
 }
 
 // ToolSpec declares a tool to the model. Parameters is a JSON schema for
@@ -93,7 +93,6 @@ func (e *Error) Error() string {
 	return b.String()
 }
 
-// Is reports whether target is ErrUsageLimit and e means it.
 func (e *Error) Is(target error) bool {
 	return target == ErrUsageLimit && e.Code == codeUsageLimit
 }
@@ -112,8 +111,6 @@ func New(accessToken func(context.Context) (string, error)) *Client {
 	return newClient(accessToken, baseURL)
 }
 
-// newClient is New with the base URL as a parameter, so tests can run it
-// against a fake server.
 func newClient(accessToken func(context.Context) (string, error), baseURL string) *Client {
 	// No client timeout: an answer can stream for minutes. The caller's ctx
 	// bounds every request instead, and Turn gives up on a silent stream.

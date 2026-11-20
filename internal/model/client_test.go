@@ -17,7 +17,6 @@ import (
 	"time"
 )
 
-// request is what the fake server saw of one request.
 type request struct {
 	Method string
 	Path   string
@@ -25,7 +24,6 @@ type request struct {
 	Body   map[string]any
 }
 
-// fake is a stand-in for the API that records every request it serves.
 type fake struct {
 	mu   sync.Mutex
 	reqs []request
@@ -37,7 +35,6 @@ func (f *fake) requests() []request {
 	return slices.Clone(f.reqs)
 }
 
-// newFake returns a client whose requests go to serve.
 func newFake(t *testing.T, serve http.HandlerFunc) (*Client, *fake) {
 	f := &fake{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +61,6 @@ func testToken(context.Context) (string, error) { return "test-token", nil }
 
 const testRequestID = "req_test"
 
-// stream answers with the events in testdata/name.
 func stream(t *testing.T, name string) http.HandlerFunc {
 	data, err := os.ReadFile(filepath.Join("testdata", name))
 	if err != nil {
@@ -77,7 +73,6 @@ func stream(t *testing.T, name string) http.HandlerFunc {
 	}
 }
 
-// reply answers with status and a JSON body.
 func reply(status int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -95,7 +90,6 @@ func ask(question string) Request {
 	}
 }
 
-// collect returns an onText that records every delta.
 func collect(deltas *[]TextDelta) func(TextDelta) error {
 	return func(d TextDelta) error {
 		*deltas = append(*deltas, d)
@@ -589,7 +583,6 @@ func TestModelsRefused(t *testing.T) {
 	}
 }
 
-// The message names everything someone needs to report the failure.
 func TestErrorMessage(t *testing.T) {
 	err := &Error{HTTPStatus: 429, Code: "subscription_sharing_usage_limit_exceeded", Message: "Usage limit reached.", RequestID: "req_1"}
 	got := err.Error()
@@ -600,7 +593,6 @@ func TestErrorMessage(t *testing.T) {
 	}
 }
 
-// assertJSON fails t unless got, decoded from JSON, equals the JSON in want.
 func assertJSON(t *testing.T, got any, want string) {
 	t.Helper()
 	var w any

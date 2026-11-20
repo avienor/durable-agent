@@ -13,7 +13,6 @@ import (
 	"github.com/avienor/iona/internal/tool"
 )
 
-// gate returns a tool that runs until release is closed, writing nothing.
 func gate(release <-chan struct{}) tool.Tool {
 	return fakeTool("gate", tool.Unsafe, func(ctx context.Context, _ string, _ io.Writer) error {
 		select {
@@ -25,7 +24,6 @@ func gate(release <-chan struct{}) tool.Tool {
 	})
 }
 
-// openConv opens a new conversation that asks gpt-a and sends text.
 func openConv(t *testing.T, h *Harness, text string) *Conv {
 	t.Helper()
 	c, err := h.Open(ID{}, "gpt-a")

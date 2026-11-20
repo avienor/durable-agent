@@ -17,7 +17,6 @@ import (
 	"github.com/avienor/iona/internal/durable"
 )
 
-// Config is what Run serves with.
 type Config struct {
 	Token     string           // the bot's token, from BotFather
 	Owner     int64            // the owner's Telegram user ID; 0 answers nobody and logs who wrote
@@ -102,7 +101,6 @@ func lockState(path string) (unlock func(), err error) {
 	return func() { f.Close() }, nil // closing the file releases the lock
 }
 
-// lockedWriter lets goroutines share a writer.
 type lockedWriter struct {
 	mu sync.Mutex
 	w  io.Writer
@@ -223,7 +221,6 @@ func (s *session) serve(ctx context.Context) error {
 	}
 }
 
-// handle carries out one update's action.
 func (s *session) handle(a action) error {
 	switch a.kind {
 	case actSend:

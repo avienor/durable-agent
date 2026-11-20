@@ -37,8 +37,6 @@ func (s Store) AccessToken(ctx context.Context) (string, error) {
 	return s.accessToken(ctx, tokenURL)
 }
 
-// accessToken is AccessToken with the token endpoint as a parameter, so
-// tests can run it against a fake.
 func (s Store) accessToken(ctx context.Context, tokenURL string) (string, error) {
 	var access string
 	err := s.withLock(ctx, func() error {
@@ -71,7 +69,6 @@ func (s Store) accessToken(ctx context.Context, tokenURL string) (string, error)
 	return access, err
 }
 
-// refresh trades t's refresh token for a new set of tokens.
 func refresh(ctx context.Context, tokenURL string, t Tokens) (Tokens, error) {
 	tr, err := requestToken(ctx, tokenURL, url.Values{
 		"grant_type":    {"refresh_token"},

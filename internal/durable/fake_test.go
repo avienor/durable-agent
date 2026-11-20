@@ -83,7 +83,6 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 	return msg, nil
 }
 
-// open returns a harness over a new database in a temporary directory.
 func open(t *testing.T, m Model) *Harness {
 	t.Helper()
 	h, err := Open(t.TempDir(), m, Config{})
@@ -102,7 +101,6 @@ type clock struct {
 	slept []time.Duration
 }
 
-// useClock gives h a fake clock.
 func useClock(h *Harness) *clock {
 	c := &clock{t: time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)}
 	h.now = func() time.Time { return c.t }

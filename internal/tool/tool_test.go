@@ -17,7 +17,6 @@ import (
 	"github.com/avienor/iona/internal/model"
 )
 
-// lines returns n lines "line 1\n" ... "line n\n".
 func lines(n int) string {
 	var b strings.Builder
 	for i := 1; i <= n; i++ {
@@ -111,7 +110,6 @@ func TestResult(t *testing.T) {
 	}
 }
 
-// run calls t with args in dir and returns its output and error.
 func run(t *testing.T, ctx context.Context, tool Tool, dir string, args string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer

@@ -16,7 +16,6 @@ const (
 	RoleAssistant Role = "assistant"
 )
 
-// StopReason is how an assistant message ended.
 type StopReason string
 
 const (
@@ -49,8 +48,8 @@ func (Message) historyMessage() {}
 // of the calls. It is a type of its own rather than a Message with a third
 // role, because a result has no stop reason and no model.
 type ToolResultMessage struct {
-	CallID string // the ToolCall's ID
-	Name   string // the tool's name
+	CallID string
+	Name   string
 
 	// Text is all the model reads. The API has no error flag, so an error
 	// result says it is one in its text; IsError is for Iona's own use.
@@ -83,7 +82,6 @@ type ToolCall struct {
 
 func (ToolCall) part() {}
 
-// UserText returns a user message holding s.
 func UserText(s string) Message {
 	return Message{Role: RoleUser, Content: []Part{Text{Text: s}}}
 }
@@ -99,7 +97,6 @@ func (m Message) Text() string {
 	return b.String()
 }
 
-// ToolCalls returns the message's tool calls, in order.
 func (m Message) ToolCalls() []ToolCall {
 	var calls []ToolCall
 	for _, p := range m.Content {

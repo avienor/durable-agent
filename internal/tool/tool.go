@@ -46,7 +46,6 @@ type Env struct {
 	Dir string // the conversation's working directory; relative paths resolve against it
 }
 
-// Tool is a tool the model may call.
 type Tool struct {
 	Name        string
 	Description string
@@ -60,7 +59,6 @@ type Tool struct {
 	Run func(ctx context.Context, env Env, args json.RawMessage, out io.Writer) error
 }
 
-// Spec declares t to the model.
 func (t Tool) Spec() model.ToolSpec {
 	return model.ToolSpec{Name: t.Name, Description: t.Description, Parameters: t.Parameters}
 }

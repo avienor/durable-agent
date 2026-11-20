@@ -26,8 +26,6 @@ func (s Store) Logout(ctx context.Context) error {
 	return s.logout(ctx, revokeURL)
 }
 
-// logout is Logout with the revocation endpoint as a parameter, so tests can
-// run it against a fake.
 func (s Store) logout(ctx context.Context, revokeURL string) error {
 	// Hold the lock so another process cannot refresh, and so store a new
 	// refresh token, while this one is revoked.

@@ -79,7 +79,6 @@ type outPart struct {
 	call   *ToolCall // set for a tool call, which has no text
 }
 
-// message returns the assistant message as it stands, stopped for reason.
 func (a *answer) message(reason StopReason) Message {
 	m := Message{Role: RoleAssistant, StopReason: reason, Model: a.model}
 	for _, p := range a.parts {

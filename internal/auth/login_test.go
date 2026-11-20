@@ -35,7 +35,6 @@ func tokenServer(t *testing.T, reply string) (*httptest.Server, <-chan url.Value
 	return srv, forms
 }
 
-// query returns the query of the authorization URL Login opened.
 func query(t *testing.T, rawURL string) url.Values {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -55,7 +54,6 @@ func callback(t *testing.T, redirectURI string, params url.Values) int {
 	return resp.StatusCode
 }
 
-// approve plays a user who signs in and allows plan usage.
 func approve(t *testing.T, authURL string) {
 	q := query(t, authURL)
 	callback(t, q.Get("redirect_uri"), url.Values{
@@ -144,7 +142,6 @@ func TestLogin(t *testing.T) {
 	for _, name := range []string{"auth.json", "client-id", "host-id", "auth.lock"} {
 		assertMode(t, filepath.Join(dir, name), 0o600)
 	}
-	// The temporary files are renamed away, not left behind.
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)

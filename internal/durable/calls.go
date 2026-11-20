@@ -14,7 +14,6 @@ import (
 // default. A crash loses at most about this much of it.
 const outputEvery = 100 * time.Millisecond
 
-// job is one call that runs in this process.
 type job struct {
 	callState
 	tool    tool.Tool

@@ -30,7 +30,7 @@ type fakeBot struct {
 
 	mu           sync.Mutex
 	updates      []json.RawMessage // not yet confirmed, in order
-	ids          []int64           // their update_ids
+	ids          []int64
 	nextID       int64
 	nextMsg      int64
 	confirmed    int64 // the highest offset a getUpdates asked with
@@ -40,9 +40,9 @@ type fakeBot struct {
 	tooMany      int                       // sends refused with 429
 	refused      int                       // sends refused with 500
 	limitedUntil time.Time                 // sends before it are refused with 429
-	drafts       []sentMessage             // sendMessageDraft calls
-	draftGate    chan struct{}             // if not nil, sendMessageDraft answers once it is closed
-	changed      chan struct{}             // closed and replaced on every change
+	drafts       []sentMessage
+	draftGate    chan struct{} // if not nil, sendMessageDraft answers once it is closed
+	changed      chan struct{} // closed and replaced on every change
 }
 
 type sentMessage struct {
@@ -359,7 +359,6 @@ func start(t *testing.T, bot *fakeBot, in install) (stop func()) {
 	return startAs(t, bot, in, owner)
 }
 
-// startAs is start with the given owner_id.
 func startAs(t *testing.T, bot *fakeBot, in install, owner int64) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())

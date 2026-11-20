@@ -41,7 +41,6 @@ func (l *live) notice(text string) {
 	l.poke()
 }
 
-// takeNotices returns the queued notices and forgets them.
 func (l *live) takeNotices() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -59,7 +58,6 @@ func (l *live) change(f func()) {
 	l.poke()
 }
 
-// poke wakes the sender.
 func (l *live) poke() {
 	select {
 	case l.wake <- struct{}{}:

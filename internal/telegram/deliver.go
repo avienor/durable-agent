@@ -35,7 +35,6 @@ type progress struct {
 	Refused string `json:"refused,omitempty"` // why Telegram refused part Parts for good; a note goes in its place
 }
 
-// stateFile is the record and the file that keeps it.
 type stateFile struct {
 	path string
 	mu   sync.Mutex
@@ -184,9 +183,9 @@ type sender struct {
 	ends    int       // the live ends count the last delivery started from
 	settled bool      // the last delivery finished, and no run ended since
 	shown   int       // the live version the last draft showed
-	draftID int64     // the last draft's draft_id
-	draft   string    // the last draft's text
-	draftAt time.Time // when the last draft was sent
+	draftID int64
+	draft   string
+	draftAt time.Time
 }
 
 // resentMarker starts a message that may already have reached the owner.

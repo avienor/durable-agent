@@ -147,7 +147,6 @@ func printEvents(h *Harness, text string) {
 	}
 }
 
-// hangingModel shows shownBeforeCrash and then waits to be killed.
 type hangingModel struct{}
 
 func (hangingModel) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {

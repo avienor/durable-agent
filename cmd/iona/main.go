@@ -460,7 +460,7 @@ func show(arg string) error {
 			// An unfinished run's last turn is shown when it stopped to call
 			// tools, so a call that is running or was cut off shows too.
 			if i == len(r.Turns)-1 && (ok || last.StopReason != model.Stop) {
-				break // the answer, below
+				break
 			}
 			if text := last.Text(); text != "" {
 				fmt.Printf("assistant (%s): %s\n", last.Model, text)
@@ -501,7 +501,6 @@ func showCalls(calls []durable.Call) {
 	}
 }
 
-// indent puts prefix before each line of s.
 func indent(s, prefix string) string {
 	return prefix + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+prefix)
 }

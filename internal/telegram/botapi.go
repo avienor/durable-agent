@@ -58,7 +58,6 @@ func (e *apiError) fatal() bool {
 	return e.Code == http.StatusUnauthorized || e.Code == http.StatusNotFound || e.Code == http.StatusConflict
 }
 
-// call posts req as JSON to method and decodes the result into result.
 func (b *botAPI) call(ctx context.Context, client *http.Client, method string, req, result any) error {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -161,10 +160,10 @@ type actionKind int
 
 const (
 	actIgnore actionKind = iota // not the owner's private chat, or not a message
-	actSend                     // the owner's text
-	actStart                    // /start, which Telegram sends when the owner opens the chat
-	actStop                     // /stop: end the run going on
-	actNew                      // /new: start a new conversation
+	actSend
+	actStart // /start, which Telegram sends when the owner opens the chat
+	actStop  // /stop: end the run going on
+	actNew   // /new: start a new conversation
 )
 
 // commands are the owner's commands. Any other text, a slash or not, goes

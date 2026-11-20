@@ -25,7 +25,6 @@ import (
 )
 
 var (
-	// ErrNotFound means no conversation has the ID.
 	ErrNotFound = errors.New("no conversation")
 
 	// errInterrupted is the failure of an attempt that a crash cut off.
@@ -42,9 +41,8 @@ type Model interface {
 	Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error)
 }
 
-// Config is what a harness runs with, chosen by its caller.
 type Config struct {
-	Tools []tool.Tool // the tools the model may call
+	Tools []tool.Tool
 
 	// Dir is where tools run for a conversation that has no directory yet:
 	// a new one, or one stored before tools existed. A conversation keeps
@@ -65,8 +63,8 @@ type Harness struct {
 	dir   string
 	model Model
 	cfg   Config
-	tools map[string]tool.Tool // by name
-	specs []model.ToolSpec     // cfg.Tools, as the model is told of them
+	tools map[string]tool.Tool
+	specs []model.ToolSpec // cfg.Tools, as the model is told of them
 
 	// The clock, which tests replace.
 	now   func() time.Time
@@ -128,7 +126,6 @@ func ParseID(s string) (ID, error) {
 
 func (id ID) String() string { return id.s }
 
-// Conversation is a stored conversation, as Read returns it.
 type Conversation struct {
 	ID   ID
 	Dir  string // where its tools run; empty if it has not run any
@@ -138,7 +135,7 @@ type Conversation struct {
 // Run is the turns that answered the user's inputs, from the first input
 // until the model finished an answer or the run ended without one.
 type Run struct {
-	Model      string           // the slug asked
+	Model      string
 	StopReason model.StopReason // empty while the run is unfinished
 	Failure    string           // why it ended with error, when no attempt says
 	Turns      []Turn
@@ -158,7 +155,7 @@ type Turn struct {
 type Attempt struct {
 	Answer  model.Message // what arrived; its StopReason is empty while the attempt is open
 	Failure string        // why the attempt did not stop; empty if it did or is open
-	Kind    FailureKind   // the kind of Failure
+	Kind    FailureKind
 }
 
 // Call is a tool call and what became of it.

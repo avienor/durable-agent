@@ -17,8 +17,6 @@ import (
 	"github.com/avienor/iona/internal/tool"
 )
 
-// fakeTool returns a tool that writes what run returns and fails with its
-// error.
 func fakeTool(name string, replay tool.Replay, run func(ctx context.Context, args string, out io.Writer) error) tool.Tool {
 	return tool.Tool{
 		Name:       name,
@@ -30,7 +28,6 @@ func fakeTool(name string, replay tool.Replay, run func(ctx context.Context, arg
 	}
 }
 
-// echo writes its arguments.
 var echo = fakeTool("echo", tool.Safe, func(_ context.Context, args string, out io.Writer) error {
 	_, err := io.WriteString(out, args)
 	return err
@@ -86,7 +83,6 @@ func TestRunWithTools(t *testing.T) {
 	if specs := m.requests[0].Tools; len(specs) != 1 || specs[0].Name != "echo" {
 		t.Errorf("the model was offered %+v, want echo", specs)
 	}
-	// Each call is shown before its output, and its output before its result.
 	for _, c := range []string{"c1", "c2"} {
 		call := slices.Index(shown, "call "+c+" 1")
 		output := slices.IndexFunc(shown, func(s string) bool { return strings.HasPrefix(s, "output "+c) })
@@ -571,7 +567,6 @@ func TestAbortWhileFrontendLags(t *testing.T) {
 	if end(evs) != (RunAborted{}) {
 		t.Errorf("run ended with %+v, want it aborted", end(evs))
 	}
-	// The call ended because of the abort, so its result says so.
 	i := slices.IndexFunc(evs, func(ev Event) bool { _, ok := ev.(CallEnded); return ok })
 	if i < 0 || !strings.Contains(evs[i].(CallEnded).Result.Text, errCallAborted.Error()) {
 		t.Errorf("events %+v; want the call's result aborted", evs)
