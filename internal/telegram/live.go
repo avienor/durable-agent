@@ -32,8 +32,7 @@ func (l *live) read() (text string, id int64, version int) {
 	return addTurn(l.earlier, l.turn), l.id, l.version
 }
 
-// notice queues a reply to a command. Notices are not recorded, so one a
-// crash cuts off is lost.
+// notice queues a reply to a command. Notices are not recorded (ADR-0011).
 func (l *live) notice(text string) {
 	l.mu.Lock()
 	l.notices = append(l.notices, text)

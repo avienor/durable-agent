@@ -179,16 +179,13 @@ ALTER TABLE attempts ADD COLUMN failure_kind TEXT CHECK (failure_kind IN ('usage
 
 // openDB opens the database at path and creates the schema in an empty one.
 func openDB(path string) (*sql.DB, error) {
-	// WAL lets iona show read while another process writes. With WAL,
-	// synchronous NORMAL loses no commit when a process crashes, only when
-	// the machine does, and a commit costs ~38µs on disk against FULL's
-	// ~1.4ms (BenchmarkDeltaCommit). SQLite leaves foreign keys off unless
-	// asked. _txlock=immediate takes the write lock at BEGIN, so a second
-	// writer waits there (up to busy_timeout) instead of failing halfway
-	// through its transaction. url.URL escapes the path, so a '#', '?' or
-	// '%' in it stays part of the file's name instead of becoming URI syntax.
-	// OmitHost leaves out "//", after which SQLite would read the first part
-	// of a relative path as a host.
+	// ADR-0013 explains WAL with synchronous NORMAL. SQLite leaves foreign
+	// keys off unless asked. _txlock=immediate takes the write lock at BEGIN,
+	// so a second writer waits there (up to busy_timeout) instead of failing
+	// halfway through its transaction. url.URL escapes the path, so a '#',
+	// '?' or '%' in it stays part of the file's name instead of becoming URI
+	// syntax. OmitHost leaves out "//", after which SQLite would read the
+	// first part of a relative path as a host.
 	dsn := url.URL{
 		Scheme:   "file",
 		OmitHost: true,

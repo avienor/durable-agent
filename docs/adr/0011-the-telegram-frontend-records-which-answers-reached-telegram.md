@@ -12,6 +12,8 @@ Hermes Agent does the same. Its gateway keeps a "delivery ledger" around each se
 
 Telegram refuses some messages for good with a 400 error, such as a message of only spaces. Sending one again cannot work, and it would hold up every answer after it. The frontend sends a short note in its place and goes on, so such a message is the one exception to at least once.
 
+Replies to commands, such as "New conversation." or "Nothing to stop.", are not answers and are not recorded. Each is queued after its command took effect. A reply that a crash cuts off is lost, and one whose send fails is dropped unless Telegram asked for a wait. Only the confirmation is lost, and the owner can send the command again.
+
 The frontend sends one conversation's answers before it moves on to the next one. Two quick `/new` commands could therefore make it skip the conversation in between, so `/new` is refused until every answer of the current conversation reached Telegram. Only one process uses `telegram.json`. The frontend holds a flock on `telegram.json.lock` until its last send has finished, so a new process cannot start while an old one may still write the record.
 
 ## Considered Options
