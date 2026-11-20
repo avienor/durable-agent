@@ -124,6 +124,13 @@ func (b *botAPI) sendMessage(ctx context.Context, chat int64, text string) error
 	return b.call(ctx, b.send, "sendMessage", map[string]any{"chat_id": chat, "text": text}, nil)
 }
 
+// sendMessageDraft shows text in the owner's chat as a message being
+// written. Each call with the same draft id replaces the one before, and
+// the draft fades unless a message replaces it.
+func (b *botAPI) sendMessageDraft(ctx context.Context, chat, draftID int64, text string) error {
+	return b.call(ctx, b.send, "sendMessageDraft", map[string]any{"chat_id": chat, "draft_id": draftID, "text": text}, nil)
+}
+
 type wireUpdate struct {
 	UpdateID int64        `json:"update_id"`
 	Message  *wireMessage `json:"message"`

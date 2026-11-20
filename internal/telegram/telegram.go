@@ -44,7 +44,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	s := &session{cfg: cfg, api: newBotAPI(cfg.apiURL, cfg.Token), state: state, ended: make(chan struct{}, 1)}
+	s := &session{cfg: cfg, api: newBotAPI(cfg.apiURL, cfg.Token), state: state, live: newLive()}
 	sctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	if err := s.open(sctx, stop); err != nil {
@@ -52,16 +52,16 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 
 	var workers sync.WaitGroup
-	stopSending := make(chan struct{})
+	sendCtx, stopSending := context.WithCancel(context.Background())
 	if cfg.pace == 0 {
 		cfg.pace = time.Second
 	}
-	snd := &sender{api: s.api, h: cfg.Harness, state: state, chat: cfg.Owner, wake: s.ended, pace: cfg.pace, log: cfg.Log}
-	workers.Go(func() { snd.run(stopSending) })
+	snd := &sender{api: s.api, h: cfg.Harness, state: state, chat: cfg.Owner, live: s.live, pace: cfg.pace, log: cfg.Log}
+	workers.Go(func() { snd.run(sendCtx) })
 
 	err = s.serve(sctx)
 	closeErr := s.close()
-	close(stopSending)
+	stopSending()
 	workers.Wait()
 	if err == nil && errors.Is(context.Cause(sctx), errStopped) {
 		err = closeErr
@@ -76,7 +76,7 @@ type session struct {
 	state  *stateFile
 	conv   *durable.Conv
 	reader chan struct{} // closed when conv's reader has returned
-	ended  chan struct{} // cap 1: a run ended, so the sender has work
+	live   *live         // the reader's news for the sender
 	offset int64         // the next getUpdates offset
 }
 
@@ -96,7 +96,7 @@ func (s *session) open(ctx context.Context, stop context.CancelCauseFunc) error 
 	fmt.Fprintf(s.cfg.Log, "telegram: conversation %s, answering user %d\n", c.ID(), s.cfg.Owner)
 	go func() {
 		defer close(s.reader)
-		readEvents(c.Events(), s.ended)
+		s.live.readEvents(c.Events())
 		stop(errStopped)
 	}()
 	return nil
@@ -169,20 +169,5 @@ func (s *session) handle(a action) error {
 	default:
 		fmt.Fprintln(s.cfg.Log, "telegram: ignored", a.who)
 		return nil
-	}
-}
-
-// readEvents takes events until they end. It makes no call that can wait,
-// because each event it has not taken holds up the run. A run's end wakes
-// the sender through ended.
-func readEvents(events <-chan durable.Event, ended chan<- struct{}) {
-	for ev := range events {
-		switch ev.(type) {
-		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
-			select {
-			case ended <- struct{}{}:
-			default: // a wake is already waiting
-			}
-		}
 	}
 }

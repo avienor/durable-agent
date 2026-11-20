@@ -2,8 +2,10 @@ package telegram
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/avienor/iona/internal/model"
@@ -145,5 +147,54 @@ func TestOnlyTheUnconfirmedPartIsResent(t *testing.T) {
 	got := bot.sentMessages()
 	if got[0].Text+got[1].Text != answer || got[2].Text != "[resent] "+got[1].Text {
 		t.Errorf("sent %d, %d and %d bytes; want two parts of the answer, then the second marked", len(got[0].Text), len(got[1].Text), len(got[2].Text))
+	}
+}
+
+// While the model writes, the owner sees the answer so far as a draft.
+// The finished answer arrives as a message.
+func TestDraftShowsAnswerWhileWritten(t *testing.T) {
+	bot := newFakeBot(t)
+	m := newStreamModel()
+	start(t, bot, newInstall(t, m))
+	bot.say(owner, "Capital of France?")
+
+	m.pieces <- "Par"
+	bot.waitFor(t, `a draft "Par"`, func() bool {
+		return slices.Contains(bot.drafts, sentMessage{Chat: owner, Text: "Par"})
+	})
+	m.pieces <- "is."
+	close(m.pieces)
+	bot.waitFor(t, "the answer", func() bool { return len(bot.sent) == 1 })
+	if got, want := bot.sentMessages(), []sentMessage{{Chat: owner, Text: "Paris."}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %+v, want %+v", got, want)
+	}
+}
+
+// A draft Telegram is slow to take does not hold up the model: it finishes
+// its answer meanwhile, and the answer is sent once Telegram is back.
+func TestSlowDraftDoesNotHoldUpModel(t *testing.T) {
+	bot := newFakeBot(t)
+	gate := make(chan struct{})
+	bot.draftGate = gate
+	m := newStreamModel()
+	start(t, bot, newInstall(t, m))
+	bot.say(owner, "Count.")
+
+	m.pieces <- "1 "
+	bot.waitFor(t, "a draft", func() bool { return len(bot.drafts) > 0 })
+	for _, p := range []string{"2 ", "3 ", "4"} {
+		m.pieces <- p
+	}
+	close(m.pieces)
+	select {
+	case <-m.answered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the model did not finish while a draft was stuck")
+	}
+
+	close(gate)
+	bot.waitFor(t, "the answer", func() bool { return len(bot.sent) == 1 })
+	if got := bot.sentMessages()[0].Text; got != "1 2 3 4" {
+		t.Errorf("sent %q, want %q", got, "1 2 3 4")
 	}
 }

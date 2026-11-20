@@ -39,12 +39,47 @@ type fakeBot struct {
 	failures     []string                  // how the next sendMessages fail: "refuse", "drop" or "limit"
 	tooMany      int                       // sends refused with 429
 	limitedUntil time.Time                 // sends before it are refused with 429
+	drafts       []sentMessage             // sendMessageDraft calls
+	draftGate    chan struct{}             // if not nil, sendMessageDraft answers once it is closed
 	changed      chan struct{}             // closed and replaced on every change
 }
 
 type sentMessage struct {
 	Chat int64
 	Text string
+}
+
+// streamModel answers one turn, writing each piece it is given as soon as
+// it gets it, and finishes when pieces is closed.
+type streamModel struct {
+	pieces   chan string
+	answered chan struct{} // closed when the answer is finished
+}
+
+func newStreamModel() *streamModel {
+	return &streamModel{pieces: make(chan string), answered: make(chan struct{})}
+}
+
+func (s *streamModel) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
+	var all strings.Builder
+	for {
+		var p string
+		var ok bool
+		select {
+		case p, ok = <-s.pieces:
+		case <-ctx.Done():
+			return model.Message{}, ctx.Err()
+		}
+		if !ok {
+			break
+		}
+		if err := onText(model.TextDelta{Text: p}); err != nil {
+			return model.Message{}, err
+		}
+		all.WriteString(p)
+	}
+	close(s.answered)
+	return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{model.Text{Text: all.String()}}}, nil
 }
 
 func newFakeBot(t *testing.T) *fakeBot {
@@ -120,6 +155,22 @@ func (b *fakeBot) serve(w http.ResponseWriter, r *http.Request) {
 		var offset int64
 		json.Unmarshal(req["offset"], &offset)
 		reply(w, b.getUpdates(r.Context(), offset))
+	case "sendMessageDraft":
+		var m sentMessage
+		json.Unmarshal(req["chat_id"], &m.Chat)
+		json.Unmarshal(req["text"], &m.Text)
+		b.mu.Lock()
+		b.drafts = append(b.drafts, m)
+		gate := b.draftGate
+		b.notify()
+		b.mu.Unlock()
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+			}
+		}
+		reply(w, true)
 	case "sendMessage":
 		var m sentMessage
 		json.Unmarshal(req["chat_id"], &m.Chat)

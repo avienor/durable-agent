@@ -135,10 +135,11 @@ type sender struct {
 	h     *durable.Harness
 	state *stateFile
 	chat  int64
-	wake  <-chan struct{}
+	live  *live
 	pace  time.Duration // the least time between two sends
 	log   io.Writer
 	last  time.Time // when the last send started
+	shown int       // the live version the last draft showed
 }
 
 // resentMarker starts a message that may already have reached the owner.
@@ -149,47 +150,81 @@ const resentMarker = "[resent] "
 // outcome splits the same way whether or not a part is marked.
 const partLimit = 4096 - len(resentMarker)
 
-// run delivers outcomes at its start and after each wake, until stop is
-// closed. A failed delivery is tried again after a growing wait, or after
-// the wait a 429 asks for. A send in flight when stop closes is let
-// finish, so that its result is recorded and a restart does not send it
-// again.
-func (s *sender) run(stop <-chan struct{}) {
+// run delivers outcomes, then shows the draft, at its start and after each
+// wake, until ctx is done. A failed delivery is tried again after a
+// growing wait, or after the wait a 429 asks for. A send of an outcome in
+// flight when ctx ends is let finish, so that its result is recorded and a
+// restart does not send it again.
+func (s *sender) run(ctx context.Context) {
 	backoff := time.Duration(0)
 	for {
-		if err := s.deliver(stop); err != nil {
+		err := s.deliver(ctx)
+		if err == nil {
+			err = s.showDraft(ctx)
+		}
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
 			fmt.Fprintln(s.log, "telegram: deliver:", err)
 			backoff = min(max(2*backoff, time.Second), time.Minute)
 			if ae, ok := errors.AsType[*apiError](err); ok {
 				backoff = max(backoff, ae.RetryAfter)
 			}
-		} else {
-			backoff = 0
-		}
-		var retry <-chan time.Time
-		if backoff > 0 {
-			retry = time.After(backoff)
-		}
-		select {
-		case <-stop:
-			return
-		case <-s.wake:
-			if backoff > 0 {
-				select { // a wake does not cut the wait short
-				case <-stop:
-					return
-				case <-retry:
-				}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
 			}
-		case <-retry:
+		default:
+			backoff = 0
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.live.wake:
+			}
 		}
 	}
+}
+
+// paced waits until a send keeps pace, and reports false if ctx ended first.
+func (s *sender) paced(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(time.Until(s.last.Add(s.pace))):
+		return true
+	}
+}
+
+// showDraft shows the answer so far of the run going on, if it changed
+// since the last draft. A draft that fails is skipped, unless Telegram
+// asked for a wait.
+func (s *sender) showDraft(ctx context.Context) error {
+	if _, _, version := s.live.read(); version == s.shown || !s.paced(ctx) {
+		return nil
+	}
+	text, id, version := s.live.read() // the newest, after the wait
+	s.shown = version
+	if text == "" {
+		return nil
+	}
+	parts := split(text, partLimit)
+	s.last = time.Now()
+	err := s.api.sendMessageDraft(ctx, s.chat, id, parts[len(parts)-1])
+	if ae, ok := errors.AsType[*apiError](err); ok && ae.RetryAfter > 0 {
+		return err
+	}
+	if err != nil && ctx.Err() == nil {
+		fmt.Fprintln(s.log, "telegram: draft:", err)
+	}
+	return nil
 }
 
 // deliver sends the outcome of every ended run of the current conversation
 // that has not reached Telegram, in order and part by part, and records
 // each part.
-func (s *sender) deliver(stop <-chan struct{}) error {
+func (s *sender) deliver(ctx context.Context) error {
 	for {
 		p, current := s.state.delivered(), s.state.current()
 		if p.Conv != current {
@@ -220,17 +255,15 @@ func (s *sender) deliver(stop <-chan struct{}) error {
 		if p.Pending {
 			text = resentMarker + text
 		}
-		select {
-		case <-stop:
+		if !s.paced(ctx) {
 			return nil
-		case <-time.After(time.Until(s.last.Add(s.pace))):
 		}
 		p.Pending = true
 		if err := s.state.setDelivered(p); err != nil {
 			return err
 		}
 		s.last = time.Now()
-		err = s.api.sendMessage(context.Background(), s.chat, text)
+		err = s.api.sendMessage(context.WithoutCancel(ctx), s.chat, text)
 		if _, refused := errors.AsType[*apiError](err); refused {
 			p.Pending = false // Telegram refused it, so it did not reach the owner
 			if err := s.state.setDelivered(p); err != nil {
