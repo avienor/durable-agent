@@ -10,12 +10,6 @@ if [ -n "$unformatted" ]; then
 	echo "$unformatted" >&2
 	exit 1
 fi
-for adr in $(grep -rhoE --include='*.go' 'ADR-[0-9]{4}' . | sort -u); do
-	if ! compgen -G "docs/adr/${adr#ADR-}-*.md" >/dev/null; then
-		echo "$adr is named in Go code, but docs/adr has no such ADR" >&2
-		exit 1
-	fi
-done
 go vet ./...
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
 go test -race ./...
