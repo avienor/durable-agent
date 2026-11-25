@@ -40,12 +40,21 @@ func (l *live) notice(text string) {
 	l.poke()
 }
 
-func (l *live) takeNotices() []string {
+// nextNotice returns the oldest notice not yet sent. Only the sender takes
+// notices off, so it stays the oldest until the sender drops it.
+func (l *live) nextNotice() (text string, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	n := l.notices
-	l.notices = nil
-	return n
+	if len(l.notices) == 0 {
+		return "", false
+	}
+	return l.notices[0], true
+}
+
+func (l *live) dropNotice() {
+	l.mu.Lock()
+	l.notices = l.notices[1:]
+	l.mu.Unlock()
 }
 
 // change applies f to the draft.

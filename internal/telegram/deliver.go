@@ -290,12 +290,13 @@ func (s *sender) showDraft(ctx context.Context) error {
 	return nil
 }
 
-// sendNotices sends the replies to commands and forgets them. A notice
-// that fails is lost, and when Telegram asks for a wait, so are the
-// notices after it.
+// sendNotices sends the replies to commands, oldest first, and forgets
+// each once its send ended. A notice that fails is lost. A notice that
+// Telegram asked to wait for stays queued and is sent after the wait.
 func (s *sender) sendNotices(ctx context.Context) error {
-	for _, text := range s.live.takeNotices() {
-		if !s.paced(ctx) {
+	for {
+		text, ok := s.live.nextNotice()
+		if !ok || !s.paced(ctx) {
 			return nil
 		}
 		s.last = time.Now()
@@ -303,11 +304,11 @@ func (s *sender) sendNotices(ctx context.Context) error {
 		if ae, ok := errors.AsType[*apiError](err); ok && ae.RetryAfter > 0 {
 			return err
 		}
+		s.live.dropNotice()
 		if err != nil && ctx.Err() == nil {
 			fmt.Fprintln(s.log, "telegram: notice:", err)
 		}
 	}
-	return nil
 }
 
 // deliver sends the outcome of every ended run that has not reached
