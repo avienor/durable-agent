@@ -131,6 +131,22 @@ func TestFloodLimitIsWaitedOut(t *testing.T) {
 	}
 }
 
+// A reply to a command that Telegram refused with 429 is sent after the
+// wait, and the replies keep the order of their commands.
+func TestNoticeOutlastsFloodLimit(t *testing.T) {
+	bot := newFakeBot(t)
+	bot.failSends("limit")
+	start(t, bot, newInstall(t, &fakeModel{}))
+	bot.say(owner, "/stop")
+	bot.say(owner, "/new")
+	bot.waitFor(t, "both replies", func() bool { return len(bot.sent) == 2 })
+
+	want := []sentMessage{{Chat: owner, Text: "Nothing to stop."}, {Chat: owner, Text: "New conversation."}}
+	if got := bot.sentMessages(); !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %+v, want %+v", got, want)
+	}
+}
+
 // When a later part of an answer may not have arrived, a restart sends
 // that part again marked, and does not repeat the parts before it.
 func TestOnlyTheUnconfirmedPartIsResent(t *testing.T) {
