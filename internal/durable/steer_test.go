@@ -477,9 +477,10 @@ func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Never sent.")}},
 	}}
 	h := open(t, m)
-	// The first Send calls h.now twice and the second once. The fourth call
-	// is Abort's, before its mark commits.
-	paused, release := pauseNow(h, 4)
+	// The first Send calls h.now twice, the first attempt's request once and
+	// the second Send once. The fifth call is Abort's, before its mark
+	// commits.
+	paused, release := pauseNow(h, 5)
 	c := openConv(t, h, "First.")
 	send(t, c, "Steer.")
 	for {
@@ -512,9 +513,9 @@ func TestSteerJustBeforeAnswerCommitsIsQueued(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Madrid")}},
 	}}
 	h := open(t, m)
-	// The first Send calls h.now twice. The third call is the answer's,
-	// before its commit.
-	paused, release := pauseNow(h, 3)
+	// The first Send calls h.now twice and the first attempt's request once.
+	// The fourth call is the answer's, before its commit.
+	paused, release := pauseNow(h, 4)
 	c := openConv(t, h, "Capital of France?")
 	evs := []Event{<-c.Events(), <-c.Events(), <-c.Events()}
 	<-paused

@@ -297,4 +297,7 @@ func TestInputCarriesWhenItWasSent(t *testing.T) {
 	if len(got) != 2 || !got[0].Equal(written) || !got[1].Equal(clk.t) {
 		t.Errorf("sent times = %v, want %v and %v", got, written, clk.t)
 	}
+	if now := m.requests[1].Now; !now.Equal(clk.t) {
+		t.Errorf("the request was built at %v, want %v", now, clk.t)
+	}
 }

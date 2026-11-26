@@ -187,6 +187,38 @@ func TestTurnSendsWhenTheUserWrote(t *testing.T) {
 	]`)
 }
 
+// The time a request is built goes after the newest user message's text,
+// but only while that message ends the history, so the history reads the
+// same up to its end on the next request.
+func TestTurnSendsTheTimeNow(t *testing.T) {
+	c, f := newFake(t, stream(t, "tool-calls.sse"))
+
+	req := ask("List the files.")
+	req.Now = time.Date(2026, 11, 26, 9, 7, 0, 0, time.FixedZone("", 3*60*60))
+	answer, err := c.Turn(t.Context(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Messages = append(slices.Clone(req.Messages), answer)
+	for _, call := range answer.ToolCalls() {
+		req.Messages = append(req.Messages, ToolResultMessage{CallID: call.ID, Name: call.Name, Text: "a.go"})
+	}
+	if _, err := c.Turn(t.Context(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	reqs := f.requests()
+	assertJSON(t, reqs[0].Body["input"], `[
+		{"type": "message", "role": "user", "content": [
+			{"type": "input_text", "text": "List the files."},
+			{"type": "input_text", "text": "Now: 2026-11-26 Thu 09:07 +03:00"}
+		]}
+	]`)
+	if second, _ := json.Marshal(reqs[1].Body["input"]); strings.Contains(string(second), "Now:") {
+		t.Errorf("a request whose history ends with tool results sent the time now: %s", second)
+	}
+}
+
 var readSpec = ToolSpec{
 	Name:        "read",
 	Description: "Read a file.",

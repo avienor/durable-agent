@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // This file holds the Responses API's JSON. Nothing in it is exported: the
@@ -78,10 +79,14 @@ func encodeRequest(req Request) ([]byte, error) {
 	}
 
 	input := []any{}
-	for _, h := range req.Messages {
+	for i, h := range req.Messages {
 		switch m := h.(type) {
 		case Message:
-			input = append(input, encodeMessage(m)...)
+			var now time.Time
+			if i == len(req.Messages)-1 {
+				now = req.Now // only the end of the history changes from one request to the next
+			}
+			input = append(input, encodeMessage(m, now)...)
 		case ToolResultMessage:
 			input = append(input, functionCallOutput{Type: "function_call_output", CallID: m.CallID, Output: m.Text})
 		}
@@ -102,20 +107,24 @@ func encodeRequest(req Request) ([]byte, error) {
 	})
 }
 
-// sentLayout is how a user message's sent time reads to the model.
-const sentLayout = "2006-01-02 Mon 15:04 -07:00"
+// timeLayout is how a time reads to the model.
+const timeLayout = "2006-01-02 Mon 15:04 -07:00"
 
 // encodeMessage turns a checked message into input items. A user message is
-// one item. An assistant message is one item per part, because each part
-// came from its own output item and goes back as that item.
-func encodeMessage(m Message) []any {
+// one item: its sent time, its text, and now when now is not zero. An
+// assistant message is one item per part, because each part came from its
+// own output item and goes back as that item.
+func encodeMessage(m Message, now time.Time) []any {
 	if m.Role == RoleUser {
-		content := make([]inputText, 0, len(m.Content)+1)
+		content := make([]inputText, 0, len(m.Content)+2)
 		if !m.Sent.IsZero() {
-			content = append(content, inputText{Type: "input_text", Text: m.Sent.Format(sentLayout)})
+			content = append(content, inputText{Type: "input_text", Text: m.Sent.Format(timeLayout)})
 		}
 		for _, p := range m.Content {
 			content = append(content, inputText{Type: "input_text", Text: p.(Text).Text})
+		}
+		if !now.IsZero() {
+			content = append(content, inputText{Type: "input_text", Text: "Now: " + now.Format(timeLayout)})
 		}
 		return []any{inputMessage{Type: "message", Role: RoleUser, Content: content}}
 	}

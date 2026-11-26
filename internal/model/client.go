@@ -24,6 +24,10 @@ type Request struct {
 	Instructions string
 	Messages     []HistoryMessage // the whole history, read-only during Turn
 	Tools        []ToolSpec
+
+	// Now is when the request is built. It goes after the last message when
+	// that is a user message. Zero sends no time.
+	Now time.Time
 }
 
 // ToolSpec declares a tool to the model. Parameters is a JSON schema for
