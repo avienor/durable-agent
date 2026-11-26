@@ -42,6 +42,10 @@ type Model interface {
 }
 
 type Config struct {
+	// Instructions go with every request. A conversation does not keep
+	// them, so changed text reaches its next turn.
+	Instructions string
+
 	Tools []tool.Tool
 
 	// Dir is where tools run for a conversation that has no directory yet:

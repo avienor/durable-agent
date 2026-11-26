@@ -255,7 +255,7 @@ func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emi
 		return broken, err
 	}
 	seq := 0
-	req := model.Request{Model: r.model, Messages: history, Tools: h.specs}
+	req := model.Request{Model: r.model, Instructions: h.cfg.Instructions, Messages: history, Tools: h.specs}
 	return h.model.Turn(ctx, req, func(d model.TextDelta) error {
 		seq++
 		if err := h.appendDelta(r, st.n, seq, d); err != nil {

@@ -105,6 +105,38 @@ func TestRunWithTools(t *testing.T) {
 	}
 }
 
+// Instructions go with every request of a run, and come from the harness
+// that sends: a conversation does not keep the text it started with.
+func TestEveryRequestCarriesInstructions(t *testing.T) {
+	dir := t.TempDir()
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{callTo("c1", "echo", "hi")}},
+		{deltas: []model.TextDelta{text(0, "Done.")}},
+		{deltas: []model.TextDelta{text(0, "Hi again.")}},
+	}}
+	h, err := Open(dir, m, Config{Tools: []tool.Tool{echo}, Instructions: "Be warm."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := ask(t, h, ID{}, "gpt-a", "Hello.")
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if h, err = Open(dir, m, Config{Instructions: "Be brief."}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	ask(t, h, id, "", "Again.")
+
+	var got []string
+	for _, req := range m.requests {
+		got = append(got, req.Instructions)
+	}
+	if want := []string{"Be warm.", "Be warm.", "Be brief."}; !slices.Equal(got, want) {
+		t.Errorf("instructions sent = %q, want %q", got, want)
+	}
+}
+
 // A call's output is shown in full, as a terminal would show it, while the
 // model reads and the store keeps only its bounded end.
 func TestOutputShownInFullStoredBounded(t *testing.T) {
