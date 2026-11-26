@@ -8,8 +8,6 @@ Sending a message and writing the record can never be one commit, because Telegr
 
 A send can fail in a way that leaves its outcome unknown, for example a timeout after Telegram received the request. The Bot API has no key that makes a repeated `sendMessage` safe. The frontend then sends the answer again, with a short note at its start that it may be a repeat. Each answer reaches the owner at least once.
 
-Hermes Agent does the same. Its gateway keeps a "delivery ledger" around each send, sends a reply again after a restart, and marks a reply whose earlier send may have arrived with "♻️ Recovered reply — … may be a duplicate".
-
 Telegram refuses some messages for good with a 400 error, such as a message of only spaces. Sending one again cannot work, and it would hold up every answer after it. The frontend sends a short note in its place and goes on, so such a message is the one exception to at least once.
 
 Replies to commands, such as "New conversation." or "Nothing to stop.", are not answers and are not recorded. Each is queued after its command took effect, so a reply that a crash cuts off loses only the confirmation, and the owner can send the command again. A reply whose send fails is dropped, except when Telegram asked for a wait. Then it stays queued and is sent after the wait, because a 429 means Telegram did not take it.
