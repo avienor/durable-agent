@@ -95,6 +95,20 @@ func open(t *testing.T, m Model) *Harness {
 
 func text(part int, s string) model.TextDelta { return model.TextDelta{Part: part, Text: s} }
 
+// withoutSent returns msgs with each user message's sent time cleared, for
+// a test about what was sent rather than when.
+func withoutSent[M model.HistoryMessage](msgs []M) []M {
+	out := make([]M, len(msgs))
+	for i, m := range msgs {
+		if msg, ok := any(m).(model.Message); ok {
+			msg.Sent = time.Time{}
+			m = any(msg).(M)
+		}
+		out[i] = m
+	}
+	return out
+}
+
 // clock is a fake clock: a sleep moves it forward at once and is recorded.
 type clock struct {
 	t     time.Time

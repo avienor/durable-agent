@@ -77,7 +77,7 @@ func TestRunWithTools(t *testing.T) {
 		model.ToolResultMessage{CallID: "c1", Name: "echo", Text: "hi"},
 		model.ToolResultMessage{CallID: "c2", Name: "echo", Text: "there"},
 	}
-	if len(m.requests) != 2 || !reflect.DeepEqual(m.requests[1].Messages, want) {
+	if len(m.requests) != 2 || !reflect.DeepEqual(withoutSent(m.requests[1].Messages), want) {
 		t.Fatalf("second request's history = %+v\nwant %+v", m.requests[len(m.requests)-1].Messages, want)
 	}
 	if specs := m.requests[0].Tools; len(specs) != 1 || specs[0].Name != "echo" {

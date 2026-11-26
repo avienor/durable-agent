@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
 
 var (
@@ -110,14 +111,15 @@ func (c *Conv) Resumed() bool { return c.resumed }
 // Close then returns.
 func (c *Conv) Events() <-chan Event { return c.events }
 
-// Input is what a frontend sends to a conversation: the user's text, and
-// optionally a key that names it. A conversation stores an input with a
-// given key once, so a frontend that cannot tell whether an earlier Send
-// was stored, such as one that crashed before it marked the message as
-// handled, can send it again.
+// Input is what a frontend sends to a conversation: the user's text, when
+// the user sent it, and optionally a key that names it. A conversation
+// stores an input with a given key once, so a frontend that cannot tell
+// whether an earlier Send was stored, such as one that crashed before it
+// marked the message as handled, can send it again.
 type Input struct {
 	Text string
-	Key  string // empty for an input that needs no key
+	Key  string    // empty for an input that needs no key
+	Sent time.Time // zero means now, so Send stores the time it stores the input
 }
 
 // Send stores in as the user's next input and returns once it is

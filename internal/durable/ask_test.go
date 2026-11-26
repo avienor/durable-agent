@@ -51,7 +51,7 @@ func TestSendContinuesConversation(t *testing.T) {
 		assistant("gpt-a", model.Stop, model.Text{Text: "Paris", Opaque: "o0"}, model.Text{Text: "!", Opaque: "o1"}),
 		model.UserText("And Germany?"),
 	}
-	if got := m.requests[1]; got.Model != "gpt-b" || !reflect.DeepEqual(got.Messages, history) {
+	if got := m.requests[1]; got.Model != "gpt-b" || !reflect.DeepEqual(withoutSent(got.Messages), history) {
 		t.Errorf("second request = %+v,\nwant model gpt-b and messages %+v", got, history)
 	}
 	if got := m.requests[2].Model; got != "gpt-b" {
@@ -262,5 +262,39 @@ func TestSendWithKeyStoresOnce(t *testing.T) {
 	}
 	if len(conv.Runs) != 1 {
 		t.Errorf("the conversation has %d runs, want 1: %+v", len(conv.Runs), conv.Runs)
+	}
+}
+
+// The model is told when the user sent each input: the time the frontend
+// gives, or else the time the input was stored.
+func TestInputCarriesWhenItWasSent(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Morning.")}},
+		{deltas: []model.TextDelta{text(0, "Hi.")}},
+	}}
+	h := open(t, m)
+	clk := useClock(h)
+	written := clk.t.Add(-3 * time.Hour) // sent while Iona was not running
+
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	for _, in := range []Input{{Text: "Good morning.", Sent: written}, {Text: "Hello."}} {
+		if _, err := c.Send(in); err != nil {
+			t.Fatal(err)
+		}
+		takeRun(t, c, nil)
+	}
+
+	var got []time.Time
+	for _, msg := range m.requests[1].Messages {
+		if msg, ok := msg.(model.Message); ok && msg.Role == model.RoleUser {
+			got = append(got, msg.Sent)
+		}
+	}
+	if len(got) != 2 || !got[0].Equal(written) || !got[1].Equal(clk.t) {
+		t.Errorf("sent times = %v, want %v and %v", got, written, clk.t)
 	}
 }

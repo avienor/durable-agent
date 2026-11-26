@@ -8,10 +8,10 @@ import (
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
-// schemaVersion is the version of the layout in schemaV1 to schemaV5. A
+// schemaVersion is the version of the layout in schemaV1 to schemaV6. A
 // database that states a version openDB does not know was written by
 // another Iona, and openDB refuses it rather than misread it.
-const schemaVersion = 5
+const schemaVersion = 6
 
 // schemaV1 stores each piece of state once. A run's messages are not stored as
 // messages: the question is a run's column, and the answer is put together
@@ -177,6 +177,12 @@ const schemaV5 = `
 ALTER TABLE attempts ADD COLUMN failure_kind TEXT CHECK (failure_kind IN ('usage_limit'));
 `
 
+// schemaV6 stores when the user sent each input, so the model can be told.
+// SQLite adds a NOT NULL column only with a default; accept always sets it.
+const schemaV6 = `
+ALTER TABLE inputs ADD COLUMN sent_ms INTEGER NOT NULL DEFAULT 0;
+`
+
 // openDB opens the database at path and creates the schema in an empty one.
 func openDB(path string) (*sql.DB, error) {
 	// ADR-0013 explains WAL with synchronous NORMAL. SQLite leaves foreign
@@ -252,7 +258,7 @@ func ensureSchema(db *sql.DB, path string) error {
 }
 
 // upgrades[v-1] takes a database from version v to version v+1.
-var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5}
+var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5, upgradeToV6}
 
 // upgrade takes a database from version from to schemaVersion, one version
 // at a time.
@@ -303,4 +309,19 @@ func upgradeToV4(tx *sql.Tx) error {
 func upgradeToV5(tx *sql.Tx) error {
 	_, err := tx.Exec(schemaV5)
 	return err
+}
+
+// upgradeToV6 adds schemaV6. An input stored before it gets the start of its
+// run's first attempt. That is when an input that started its run was sent,
+// and at most a run's length off for one that waited on a run.
+func upgradeToV6(tx *sql.Tx) error {
+	for _, q := range []string{
+		schemaV6,
+		`UPDATE inputs SET sent_ms = (SELECT started_ms FROM attempts WHERE run_id = inputs.run_id AND number = 1)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
 }

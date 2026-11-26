@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avienor/iona/internal/model"
 )
@@ -86,8 +87,8 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 }
 
 // A database from an earlier schema version is upgraded in place. Each run's
-// question becomes its first input, so its conversations still show and a
-// follow-up still sends them.
+// question becomes its first input, sent when the run started, so its
+// conversations still show and a follow-up still sends them.
 func TestOpenUpgrades(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 	v1 := []string{
@@ -121,6 +122,15 @@ func TestOpenUpgrades(t *testing.T) {
 			`ALTER TABLE runs DROP COLUMN question`,
 			schemaV4,
 			"PRAGMA user_version = 4")},
+		{name: "version 5", setup: append(slices.Clone(v1),
+			schemaV2,
+			`INSERT INTO run_control (run_id, max_turns) VALUES (7, 0)`,
+			schemaV3,
+			`INSERT INTO inputs (run_id, text, state) VALUES (7, 'Hi?', 'joined')`,
+			`ALTER TABLE runs DROP COLUMN question`,
+			schemaV4,
+			schemaV5,
+			"PRAGMA user_version = 5")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,7 +169,9 @@ func TestOpenUpgrades(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := c.Runs[0].Turns[0]
-			if want := []model.Message{model.UserText("Hi?")}; !reflect.DeepEqual(first.Inputs, want) {
+			question := model.UserText("Hi?")
+			question.Sent = time.UnixMilli(2) // the start of the run's first attempt
+			if want := []model.Message{question}; !reflect.DeepEqual(first.Inputs, want) {
 				t.Errorf("old run's inputs = %+v, want %+v", first.Inputs, want)
 			}
 			if answer, ok := c.Runs[0].Answer(); !ok || answer.Text() != "Hello" {
@@ -172,7 +184,7 @@ func TestOpenUpgrades(t *testing.T) {
 				assistant("gpt-a", model.Stop, model.Text{Text: "Hello"}),
 				model.UserText("Again?"),
 			}
-			if got := m.requests[0].Messages; !reflect.DeepEqual(got, want) {
+			if got := withoutSent(m.requests[0].Messages); !reflect.DeepEqual(got, want) {
 				t.Errorf("follow-up sent %+v,\nwant %+v", got, want)
 			}
 		})

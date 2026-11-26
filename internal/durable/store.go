@@ -34,8 +34,16 @@ const (
 type input struct {
 	id    int64
 	text  string
+	sent  time.Time
 	state inputState
 	after int // the attempt it joined after; 0 when it joined before the first turn
+}
+
+// message returns in as the user message the model is sent.
+func (in input) message() model.Message {
+	msg := model.UserText(in.text)
+	msg.Sent = in.sent
+	return msg
 }
 
 type querier interface {
@@ -89,7 +97,12 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 			return r, stored, err
 		}
 	}
-	_, err = tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?) ON CONFLICT DO NOTHING`, id.s, h.now().UnixMilli())
+	now := h.now()
+	sent := in.Sent
+	if sent.IsZero() {
+		sent = now
+	}
+	_, err = tx.Exec(`INSERT INTO conversations (id, created_ms) VALUES (?, ?) ON CONFLICT DO NOTHING`, id.s, now.UnixMilli())
 	if err != nil {
 		return run{}, InputID{}, err
 	}
@@ -108,7 +121,8 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 		state = inputJoined
 	}
 	var stored InputID
-	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state, key) VALUES (?, ?, ?, NULLIF(?, '')) RETURNING id`, r.id, in.Text, state, in.Key).Scan(&stored.n)
+	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state, key, sent_ms) VALUES (?, ?, ?, NULLIF(?, ''), ?) RETURNING id`,
+		r.id, in.Text, state, in.Key, sent.UnixMilli()).Scan(&stored.n)
 	if err != nil {
 		return run{}, InputID{}, err
 	}
@@ -779,12 +793,14 @@ func (h *Harness) inputs(run int64) ([]input, error) {
 	var list []input
 	err := each(h.db, func(rows *sql.Rows) error {
 		var in input
-		if err := rows.Scan(&in.id, &in.text, &in.state, &in.after); err != nil {
+		var sent int64
+		if err := rows.Scan(&in.id, &in.text, &sent, &in.state, &in.after); err != nil {
 			return err
 		}
+		in.sent = time.UnixMilli(sent)
 		list = append(list, in)
 		return nil
-	}, `SELECT id, text, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
+	}, `SELECT id, text, sent_ms, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
 	return list, err
 }
 
@@ -794,7 +810,7 @@ func joinedAfter(list []input, n int) []model.Message {
 	var msgs []model.Message
 	for _, in := range list {
 		if in.state == inputJoined && in.after == n {
-			msgs = append(msgs, model.UserText(in.text))
+			msgs = append(msgs, in.message())
 		}
 	}
 	return msgs
@@ -945,9 +961,9 @@ func (h *Harness) Read(id ID) (Conversation, error) {
 		for _, in := range ins {
 			switch in.state {
 			case inputWaiting:
-				out.Waiting = append(out.Waiting, model.UserText(in.text))
+				out.Waiting = append(out.Waiting, in.message())
 			case inputDropped:
-				out.Dropped = append(out.Dropped, model.UserText(in.text))
+				out.Dropped = append(out.Dropped, in.message())
 			}
 		}
 		turn := Turn{Inputs: joinedAfter(ins, 0)}
