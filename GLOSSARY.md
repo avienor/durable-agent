@@ -32,6 +32,10 @@ _Avoid_: item, entry (for this meaning)
 How an assistant message ended: the model finished it, an error cut it off, or the user aborted it. A message that did not finish still holds whatever arrived before it stopped.
 _Avoid_: status, finish reason
 
+**Instructions**:
+The text that tells the model who Iona is and how to answer. It goes with every request and is not part of a conversation.
+_Avoid_: system prompt, base instructions
+
 **Tool call**:
 A request in an assistant message to run one tool with given arguments. Its intent is committed before the tool runs.
 _Avoid_: function call, action
