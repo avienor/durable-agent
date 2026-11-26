@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -31,6 +32,11 @@ const usage = "usage: iona login | iona logout | iona models | iona chat [-model
 // defaultModel is the model a new conversation asks without -model: the one in
 // OpenAI's plan-usage example. iona models lists the others.
 const defaultModel = "gpt-6.1-sol"
+
+// instructions tell the model who Iona is. They go with every request.
+//
+//go:embed instructions.md
+var instructions string
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -625,7 +631,7 @@ func harness() (*durable.Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	return durable.Open(dir, model.New(auth.NewStore(dir).AccessToken), durable.Config{Tools: tool.Coding(), Dir: cwd})
+	return durable.Open(dir, model.New(auth.NewStore(dir).AccessToken), durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd})
 }
 
 // client returns a model client that signs its requests with the stored
