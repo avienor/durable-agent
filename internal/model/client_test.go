@@ -166,6 +166,27 @@ func TestTurnSendsAnswersBackAsHistory(t *testing.T) {
 	]`)
 }
 
+// A user message's sent time goes before its text, as its own part, in the
+// time zone the time was given in.
+func TestTurnSendsWhenTheUserWrote(t *testing.T) {
+	c, f := newFake(t, stream(t, "completed.sse"))
+
+	msg := UserText("Good morning.")
+	msg.Sent = time.Date(2026, 11, 26, 9, 5, 0, 0, time.FixedZone("", 3*60*60))
+	req := ask("")
+	req.Messages = []HistoryMessage{msg}
+	if _, err := c.Turn(t.Context(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	assertJSON(t, f.requests()[0].Body["input"], `[
+		{"type": "message", "role": "user", "content": [
+			{"type": "input_text", "text": "2026-11-26 Thu 09:05 +03:00"},
+			{"type": "input_text", "text": "Good morning."}
+		]}
+	]`)
+}
+
 var readSpec = ToolSpec{
 	Name:        "read",
 	Description: "Read a file.",
@@ -527,6 +548,7 @@ func TestTurnRefusesBadHistory(t *testing.T) {
 		"assistant without a model":    {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, StopReason: Stop}},
 		"user with a stop reason":      {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, StopReason: Stop}},
 		"user with a model":            {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, Model: "gpt-test"}},
+		"assistant with a sent time":   {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, StopReason: Stop, Model: "gpt-test", Sent: time.Unix(1, 0)}},
 		"nil part":                     {Message{Role: RoleUser, Content: []Part{nil}}},
 		"user text with opaque data":   {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi", Opaque: `{"v":1,"id":"msg_1"}`}}}},
 		"assistant with broken opaque": {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello", Opaque: "{"}}, StopReason: Stop, Model: "gpt-test"}},

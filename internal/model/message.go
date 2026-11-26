@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type Role string
@@ -35,6 +36,10 @@ type Message struct {
 	// Model is the slug of the model asked for the message. Opaque data is
 	// only meaningful to the model that wrote it.
 	Model string // empty for user messages
+
+	// Sent is when the user wrote the message, in the time zone the model
+	// is told it in. Zero for assistant messages.
+	Sent time.Time
 }
 
 // HistoryMessage is one entry in the history a request sends: a Message or
@@ -164,6 +169,9 @@ func checkMessage(m Message) error {
 		}
 		if m.Model == "" {
 			return errors.New("assistant message does not say which model produced it")
+		}
+		if !m.Sent.IsZero() {
+			return errors.New("assistant message has a sent time")
 		}
 	default:
 		return fmt.Errorf("unknown role %q", m.Role)

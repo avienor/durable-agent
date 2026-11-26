@@ -102,12 +102,18 @@ func encodeRequest(req Request) ([]byte, error) {
 	})
 }
 
+// sentLayout is how a user message's sent time reads to the model.
+const sentLayout = "2006-01-02 Mon 15:04 -07:00"
+
 // encodeMessage turns a checked message into input items. A user message is
 // one item. An assistant message is one item per part, because each part
 // came from its own output item and goes back as that item.
 func encodeMessage(m Message) []any {
 	if m.Role == RoleUser {
-		content := make([]inputText, 0, len(m.Content))
+		content := make([]inputText, 0, len(m.Content)+1)
+		if !m.Sent.IsZero() {
+			content = append(content, inputText{Type: "input_text", Text: m.Sent.Format(sentLayout)})
+		}
 		for _, p := range m.Content {
 			content = append(content, inputText{Type: "input_text", Text: p.(Text).Text})
 		}
