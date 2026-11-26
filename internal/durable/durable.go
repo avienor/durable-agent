@@ -98,7 +98,7 @@ func Open(dir string, m Model, cfg Config) (*Harness, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	db, err := openDB(filepath.Join(dir, "iona.db"))
+	db, err := openDB(filepath.Join(dir, "iona.db"), func() error { return noneRunning(dir) })
 	if err != nil {
 		return nil, err
 	}

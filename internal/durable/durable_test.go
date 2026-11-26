@@ -2,12 +2,14 @@ package durable
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -188,5 +190,49 @@ func TestOpenUpgrades(t *testing.T) {
 				t.Errorf("follow-up sent %+v,\nwant %+v", got, want)
 			}
 		})
+	}
+}
+
+// An Iona from before the upgrade, still running a conversation, would go on
+// writing the old layout into the upgraded database. Open refuses to upgrade
+// while any conversation's lock is held, and upgrades once it is free.
+func TestOpenRefusesUpgradeWhileConversationRuns(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{schemaV1, schemaV2, schemaV3, `ALTER TABLE runs DROP COLUMN question`, schemaV4, schemaV5, "PRAGMA user_version = 5"} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	if err := os.MkdirAll(filepath.Join(dir, "locks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.Create(filepath.Join(dir, "locks", "0123456789abcdef0123456789abcdef.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(old.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+
+	if h, err := Open(dir, nil, Config{}); !errors.Is(err, ErrBusy) {
+		if err == nil {
+			h.Close()
+		}
+		t.Fatalf("Open while the old process runs = %v, want an error matching ErrBusy", err)
+	}
+	old.Close() // the old process stops
+	h, err := Open(dir, nil, Config{})
+	if err != nil {
+		t.Fatalf("Open after the old process stopped: %v", err)
+	}
+	defer h.Close()
+	var version int
+	if err := h.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		t.Errorf("schema version = %d, %v; want %d", version, err, schemaVersion)
 	}
 }

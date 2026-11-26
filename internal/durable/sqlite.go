@@ -184,7 +184,8 @@ ALTER TABLE inputs ADD COLUMN sent_ms INTEGER NOT NULL DEFAULT 0;
 `
 
 // openDB opens the database at path and creates the schema in an empty one.
-func openDB(path string) (*sql.DB, error) {
+// It upgrades an older one only while busy returns nil.
+func openDB(path string, busy func() error) (*sql.DB, error) {
 	// ADR-0013 explains WAL with synchronous NORMAL. SQLite leaves foreign
 	// keys off unless asked. _txlock=immediate takes the write lock at BEGIN,
 	// so a second writer waits there (up to busy_timeout) instead of failing
@@ -206,7 +207,7 @@ func openDB(path string) (*sql.DB, error) {
 	// connection would only wait for SQLite's single write lock.
 	db.SetMaxOpenConns(1)
 
-	if err := ensureSchema(db, path); err != nil {
+	if err := ensureSchema(db, path, busy); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -216,8 +217,10 @@ func openDB(path string) (*sql.DB, error) {
 // ensureSchema creates the schema in an empty database, upgrades one from an
 // earlier version, accepts one at schemaVersion, and refuses anything else.
 // It runs in one transaction, so two processes opening a database at once
-// create or upgrade it once, and a failed upgrade leaves it as it was.
-func ensureSchema(db *sql.DB, path string) error {
+// create or upgrade it once, and a failed upgrade leaves it as it was. It
+// upgrades only while busy returns nil, because an older Iona still running
+// a conversation would go on writing the old layout.
+func ensureSchema(db *sql.DB, path string, busy func() error) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
@@ -232,6 +235,9 @@ func ensureSchema(db *sql.DB, path string) error {
 	case version == schemaVersion:
 		return nil
 	case version >= 1 && version < schemaVersion:
+		if err := busy(); err != nil {
+			return fmt.Errorf("upgrade %s: %w", path, err)
+		}
 		if err := upgrade(tx, version); err != nil {
 			return fmt.Errorf("upgrade %s: %w", path, err)
 		}
