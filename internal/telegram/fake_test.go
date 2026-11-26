@@ -94,6 +94,9 @@ func newFakeBot(t *testing.T) *fakeBot {
 	return b
 }
 
+// saidAt is the date Telegram gives every message the fake bot queues.
+const saidAt = 1_795_000_000
+
 // say queues a text message from user in their private chat and returns
 // its update_id.
 func (b *fakeBot) say(user int64, text string) int64 {
@@ -109,7 +112,7 @@ func (b *fakeBot) say(user int64, text string) int64 {
 			"message_id": msg,
 			"from":       map[string]any{"id": user, "is_bot": false, "first_name": "x"},
 			"chat":       map[string]any{"id": user, "type": "private"},
-			"date":       1,
+			"date":       saidAt,
 			"text":       text,
 		},
 	})

@@ -147,6 +147,7 @@ type wireMessage struct {
 		Type string `json:"type"`
 	} `json:"chat"`
 	Text string `json:"text"`
+	Date int64  `json:"date"` // when the owner sent it, in Unix seconds
 }
 
 // action is what one update asks of the frontend.
@@ -199,5 +200,6 @@ func classify(u wireUpdate, owner int64) action {
 	return action{kind: actSend, input: durable.Input{
 		Text: m.Text,
 		Key:  fmt.Sprintf("tg:%d:%d", m.Chat.ID, m.MessageID),
+		Sent: time.Unix(m.Date, 0),
 	}}
 }

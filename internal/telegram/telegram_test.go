@@ -12,9 +12,9 @@ import (
 	"github.com/avienor/iona/internal/model"
 )
 
-// The owner's message reaches the model and its answer reaches the owner's
-// chat. A stranger's message is confirmed, so Telegram stops sending it,
-// and gets no answer.
+// The owner's message reaches the model, with the time Telegram says it was
+// sent, and its answer reaches the owner's chat. A stranger's message is
+// confirmed, so Telegram stops sending it, and gets no answer.
 func TestOwnerGetsAnswer(t *testing.T) {
 	bot := newFakeBot(t)
 	m := &fakeModel{answers: []string{"Paris."}}
@@ -30,9 +30,16 @@ func TestOwnerGetsAnswer(t *testing.T) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.requests) != 1 || !reflect.DeepEqual(m.requests[0].Messages, []model.HistoryMessage{model.UserText("Capital of France?")}) {
+	if len(m.requests) != 1 || !reflect.DeepEqual(m.requests[0].Messages, []model.HistoryMessage{said("Capital of France?")}) {
 		t.Errorf("model requests %+v, want one asking %q", m.requests, "Capital of France?")
 	}
+}
+
+// said returns text as the model is sent a message the fake bot queued.
+func said(text string) model.Message {
+	msg := model.UserText(text)
+	msg.Sent = time.Unix(saidAt, 0)
+	return msg
 }
 
 // A message Telegram sends again after a restart, because the update was
@@ -264,7 +271,7 @@ func TestNewStartsAFreshConversation(t *testing.T) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if got := m.requests[1].Messages; !reflect.DeepEqual(got, []model.HistoryMessage{model.UserText("Hi.")}) {
+	if got := m.requests[1].Messages; !reflect.DeepEqual(got, []model.HistoryMessage{said("Hi.")}) {
 		t.Errorf("the new conversation's first request held %+v, want only %q", got, "Hi.")
 	}
 }
