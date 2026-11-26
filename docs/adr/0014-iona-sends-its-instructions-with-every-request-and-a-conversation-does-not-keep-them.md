@@ -12,4 +12,4 @@ Codex stores the base instructions with each thread, and pi durable stores them 
 ## Consequences
 
 - Changing the instructions changes the start of every request, so the provider's prompt cache misses once after each change.
-- The instructions hold no changing values such as the date. A value that changed on each request would make every request miss the prompt cache. oh-my-pi gives the date in a reminder with the user's message for the same reason.
+- The instructions hold no changing values such as the date. A value that changed on each request would make every request miss the prompt cache. Each user message carries the time it was sent instead ([ADR-0015](0015-each-user-message-carries-the-time-its-owner-sent-it.md)).
