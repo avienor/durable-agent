@@ -10,7 +10,7 @@ Ctrl-C during a call is not a crash. Iona commits an abort mark on the run befor
 
 - **Run every cut-off call again, as a cut-off attempt is.** Asking the model again has no effect outside Iona, and running a tool can have one. A `bash` call that appended a line to a file would append it twice.
 - **Never run a cut-off call again.** Safe, but a `read` cut off by a crash would cost the model a turn, and plan usage, to ask for the same file again.
-- **Trust only the declaration in the running code.** A tool changed to unsafe would still replay calls that started under the old code. Two yeses are needed so that a declaration can only become stricter.
+- **Trust only the declaration in the running code.** A tool that was not replay-safe when the call started and is declared replay-safe now would run again a call that may have had part of its effect. Two yeses are needed so that a declaration can only become stricter.
 
 ## Consequences
 

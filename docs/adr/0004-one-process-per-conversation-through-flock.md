@@ -1,8 +1,8 @@
-# One process runs a conversation, and a free flock means a crash
+# One process runs a conversation, and a free flock means no process is running it
 
-A process that runs a conversation holds an exclusive `flock` on `~/.iona/locks/<id>.lock`. A second process that tries the same conversation fails at once with `conversation <id> is busy`. The kernel releases a `flock` when its process dies, however it dies. So when Iona takes the lock and finds an attempt with no end, the process that started that attempt is gone. That attempt was cut off by a crash, and no clock or heartbeat is needed to know it.
+A process that runs a conversation holds an exclusive `flock` on `~/.iona/locks/<id>.lock`. A second process that tries the same conversation fails at once with `conversation <id> is busy`. The kernel releases a `flock` when its process dies, however it dies, and `Conv.Close` releases it too. So when Iona takes the lock and finds an attempt with no end, no process is running that attempt. A crash cut it off, or its process closed the conversation and left the attempt open. Iona treats both as an interrupted attempt, and no clock or heartbeat is needed to know it.
 
-This is how Iona tells a crash from a run that is still going. `iona resume` depends on it, and so does the "has an unfinished run" refusal in `iona ask -c`.
+This is how Iona tells an interrupted run from a run that is still going. `iona resume` depends on it, and so does `iona ask -c`, which finishes an unfinished run before it sends the question.
 
 ## Considered Options
 
