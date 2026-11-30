@@ -1,11 +1,16 @@
 package io.github.avienor.iona
 
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ScreenTest {
     private fun Screen.after(vararg frames: String) =
         frames.fold(this) { screen, frame -> reduce(screen, parseFrame(frame)) }
+
+    private val selam = Outgoing(key = "k2", text = "selam", sent = Instant.parse("2026-12-01T07:00:00Z"))
+    private val orada = Outgoing(key = "k3", text = "orada misin", sent = Instant.parse("2026-12-01T07:01:00Z"))
+    private val queued = Screen().let { reduce(it, Queued(selam)) }.let { reduce(it, Queued(orada)) }
 
     @Test
     fun runFrameShowsTheRunAsIonaSentIt() {
@@ -70,29 +75,30 @@ class ScreenTest {
 
     @Test
     fun aSentMessageWaitsInTheOutboxUntilARunShowsItsKey() {
-        val queued = Screen().let { reduce(it, Queued(Outgoing(key = "k2", text = "selam"))) }
-            .let { reduce(it, Queued(Outgoing(key = "k3", text = "orada misin"))) }
-
         val screen = queued.after(
             """{"event":"run","run":{"ordinal":1,"stop":"","rows":[{"type":"input","key":"k2","text":"selam","state":"waiting"}]}}""",
         )
 
-        assertEquals(listOf(Outgoing(key = "k2", text = "selam"), Outgoing(key = "k3", text = "orada misin")), queued.outbox)
-        assertEquals(listOf(Outgoing(key = "k3", text = "orada misin")), screen.outbox)
+        assertEquals(listOf(selam, orada), queued.outbox)
+        assertEquals(listOf(orada), screen.outbox)
     }
 
     @Test
     fun anErrorResponseMarksItsMessageAsNotSent() {
-        val screen = Screen().let { reduce(it, Queued(Outgoing(key = "k2", text = "selam"))) }
-            .let { reduce(it, Queued(Outgoing(key = "k3", text = "orada misin"))) }
-            .after(
-                """{"id":"k3","error":"disk full"}""",
-                """{"id":"k2","result":{}}""",
-            )
-
-        assertEquals(
-            listOf(Outgoing(key = "k2", text = "selam"), Outgoing(key = "k3", text = "orada misin", failure = "disk full")),
-            screen.outbox,
+        val screen = queued.after(
+            """{"id":"k3","error":"disk full"}""",
+            """{"id":"k2","result":{}}""",
         )
+
+        assertEquals(listOf(selam, orada.copy(failure = "disk full")), screen.outbox)
+    }
+
+    @Test
+    fun requestsCarryTheFieldsIonaReads() {
+        assertEquals(
+            """{"id":"k2","method":"send","params":{"key":"k2","text":"selam","sent":"2026-12-01T07:00:00Z"}}""",
+            sendRequest(selam),
+        )
+        assertEquals("""{"id":"a1","method":"abort"}""", abortRequest("a1"))
     }
 }

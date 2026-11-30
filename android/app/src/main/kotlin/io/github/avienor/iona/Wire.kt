@@ -5,11 +5,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-// The frames of ADR-0018, as internal/appserver/wire.go writes them.
+// The frames of ADR-0018, as internal/appserver/wire.go writes and reads them.
 
 private val wire = Json {
     classDiscriminator = "type"
     ignoreUnknownKeys = true
+    explicitNulls = false
 }
 
 /** A run frame replaces run [Run.ordinal] on the screen. */
@@ -34,3 +35,16 @@ fun parseFrame(text: String): Event {
         else -> throw IllegalArgumentException("unknown frame event $event")
     }
 }
+
+@Serializable
+private data class Request(val id: String, val method: String, val params: SendParams? = null)
+
+@Serializable
+private data class SendParams(val key: String, val text: String, val sent: String)
+
+fun sendRequest(message: Outgoing): String = wire.encodeToString(
+    Request.serializer(),
+    Request(message.key, "send", SendParams(message.key, message.text, message.sent.toString())),
+)
+
+fun abortRequest(id: String): String = wire.encodeToString(Request.serializer(), Request(id, "abort"))

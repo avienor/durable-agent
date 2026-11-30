@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import java.time.Instant
 
 /** Iona's colors: the sea around the island it is named after. */
 @Composable
@@ -77,7 +78,18 @@ fun ChatScreen(screen: Screen, onSend: (String) -> Unit, onAbort: () -> Unit, mo
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text("Iona", fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary) },
+                title = {
+                    Column {
+                        Text("Iona", fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
+                        if (screen.link == Link.Offline) {
+                            Text(
+                                "Not connected",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
@@ -314,8 +326,8 @@ private val chat = Screen(
 )
 
 @Composable
-private fun Shown(screen: Screen) {
-    IonaTheme { ChatScreen(screen, onSend = {}, onAbort = {}) }
+private fun Shown(screen: Screen, link: Link = Link.Online) {
+    IonaTheme { ChatScreen(screen.copy(link = link), onSend = {}, onAbort = {}) }
 }
 
 @Preview(widthDp = 360, heightDp = 720)
@@ -324,11 +336,15 @@ private fun ChatPreview() = Shown(chat)
 
 @Preview(widthDp = 360, heightDp = 720)
 @Composable
+private fun OfflinePreview() = Shown(chat, Link.Offline)
+
+@Preview(widthDp = 360, heightDp = 720)
+@Composable
 private fun EmptyPreview() = Shown(Screen())
 
 @Preview(widthDp = 360, heightDp = 720)
 @Composable
-private fun SendingPreview() = Shown(Screen(runs = listOf(answered), outbox = listOf(Outgoing(key = "k2", text = asked.text))))
+private fun SendingPreview() = Shown(Screen(runs = listOf(answered), outbox = listOf(Outgoing(key = "k2", text = asked.text, sent = Instant.EPOCH))))
 
 @Preview(widthDp = 360, heightDp = 720)
 @Composable
@@ -342,6 +358,6 @@ private fun FailedPreview() = Shown(
             answered,
             Run(ordinal = 2, stop = StopReason.Error, failure = "The model did not answer: connection reset.", rows = listOf(asked)),
         ),
-        outbox = listOf(Outgoing(key = "k3", text = "Tekrar dene", failure = "Iona could not store it")),
+        outbox = listOf(Outgoing(key = "k3", text = "Tekrar dene", sent = Instant.EPOCH, failure = "Iona could not store it")),
     ),
 )
