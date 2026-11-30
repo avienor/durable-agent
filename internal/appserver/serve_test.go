@@ -2,8 +2,10 @@ package appserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -50,12 +52,12 @@ func (s script) Turn(ctx context.Context, req model.Request, onText func(model.T
 	}
 }
 
-// serve starts Iona's app server on a new conversation and returns its
-// address and the script its model follows.
-func serve(t *testing.T) (addr string, s script) {
+// serve starts Iona's app server on a new conversation stored in dir, and
+// returns its address and the script its model follows.
+func serve(t *testing.T, dir string) (addr string, s script) {
 	t.Helper()
 	s = script{turns: make(chan chan model.TextDelta)}
-	h, err := durable.Open(t.TempDir(), s, durable.Config{})
+	h, err := durable.Open(dir, s, durable.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,6 +197,37 @@ func (p *phone) answer(n int) string {
 	return text
 }
 
+// closeStatus reads frames until the connection closes, and returns the
+// status Iona closed it with.
+func (p *phone) closeStatus() websocket.StatusCode {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for {
+		if _, _, err := p.conn.Read(ctx); err != nil {
+			return websocket.CloseStatus(err)
+		}
+	}
+}
+
+// breakStore makes every read of the conversation in dir fail, as a
+// failing disk would, until the function it returns mends it.
+func breakStore(t *testing.T, dir string) (mend func()) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "iona.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`ALTER TABLE conversations RENAME TO hidden`); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if _, err := db.Exec(`ALTER TABLE hidden RENAME TO conversations`); err != nil {
+			t.Fatal(err)
+		}
+		db.Close()
+	}
+}
+
 func feed(s script, deltas ...string) chan model.TextDelta {
 	turn := make(chan model.TextDelta)
 	s.turns <- turn
@@ -207,7 +240,7 @@ func feed(s script, deltas ...string) chan model.TextDelta {
 // A message the app sends is confirmed, starts a run, and its answer
 // streams into the app's view.
 func TestSendStreamsAnswer(t *testing.T) {
-	addr, s := serve(t)
+	addr, s := serve(t, t.TempDir())
 	p := dial(t, addr)
 	sent := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 	p.request("1", "send", sendParams{Key: "k1", Text: "Capital of France?", Sent: sent})
@@ -235,7 +268,7 @@ func TestSendStreamsAnswer(t *testing.T) {
 // An app that connects again while an answer streams gets the answer so
 // far, then the rest, with no text twice and none missing.
 func TestReconnectMidAnswer(t *testing.T) {
-	addr, s := serve(t)
+	addr, s := serve(t, t.TempDir())
 	first := dial(t, addr)
 	first.request("1", "send", sendParams{Key: "k1", Text: "Capital of France?"})
 	turn := feed(s, "Pa")
@@ -255,7 +288,7 @@ func TestReconnectMidAnswer(t *testing.T) {
 // The app stops a run, and its view shows the run aborted with the text
 // that arrived.
 func TestAbortStopsRun(t *testing.T) {
-	addr, s := serve(t)
+	addr, s := serve(t, t.TempDir())
 	p := dial(t, addr)
 	p.request("1", "send", sendParams{Key: "k1", Text: "Count to a million."})
 	feed(s, "1, 2")
@@ -308,5 +341,54 @@ func TestTextInViewIsNotSentAgain(t *testing.T) {
 	}
 	if len(frames) != 1 || !strings.Contains(frames[0], `"parts":["Pa"]`) {
 		t.Errorf("frames = %v, want only the view, which holds %q", frames, "Pa")
+	}
+}
+
+// A phone that connects while the store cannot be read is closed, and the
+// run and the phones already connected go on.
+func TestUnreadableStoreClosesOnlyTheJoiningPhone(t *testing.T) {
+	dir := t.TempDir()
+	addr, s := serve(t, dir)
+	first := dial(t, addr)
+	first.request("1", "send", sendParams{Key: "k1", Text: "Capital of France?"})
+	turn := feed(s, "Pa")
+	first.until(func(p *phone) bool { return p.answer(1) == "Pa" })
+
+	mend := breakStore(t, dir)
+	second := dial(t, addr)
+	if got := second.closeStatus(); got != websocket.StatusInternalError {
+		t.Errorf("joining phone closed with %v, want %v", got, websocket.StatusInternalError)
+	}
+	mend()
+	turn <- model.TextDelta{Text: "ris"}
+	close(turn)
+	first.until(ended(1))
+	if got := first.answer(1); got != "Paris" {
+		t.Errorf("first phone's answer = %q, want %q", got, "Paris")
+	}
+}
+
+// When the store cannot be read after a run changed, every phone is closed,
+// since its view is out of date, and Iona goes on serving. A phone that
+// connects again sees the run as it went on.
+func TestUnreadableStoreAfterEventClosesEveryPhone(t *testing.T) {
+	dir := t.TempDir()
+	addr, s := serve(t, dir)
+	p := dial(t, addr)
+	p.request("1", "send", sendParams{Key: "k1", Text: "Capital of France?"})
+	turn := feed(s, "Pa")
+	p.until(func(p *phone) bool { return p.answer(1) == "Pa" })
+
+	mend := breakStore(t, dir)
+	turn <- model.TextDelta{Text: "ris"}
+	close(turn)
+	if got := p.closeStatus(); got != websocket.StatusInternalError {
+		t.Errorf("phone closed with %v, want %v", got, websocket.StatusInternalError)
+	}
+	mend()
+	again := dial(t, addr)
+	again.until(ended(1))
+	if got := again.answer(1); got != "Paris" {
+		t.Errorf("answer after reconnecting = %q, want %q", got, "Paris")
 	}
 }
