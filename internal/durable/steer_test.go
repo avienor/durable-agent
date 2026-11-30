@@ -74,11 +74,11 @@ func TestSteerDuringCall(t *testing.T) {
 		case CallStarted:
 			send(t, c, "Use pnpm.")
 		case InputQueued:
-			conv, err := h.Read(c.ID())
+			conv, err := h.Read(c.ID(), Window{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := []model.Message{model.UserText("Use pnpm.")}; !reflect.DeepEqual(withoutSent(conv.Runs[0].Waiting), want) {
+			if want := []string{"Use pnpm."}; !reflect.DeepEqual(texts(conv.Runs[0].Waiting), want) {
 				t.Errorf("Read while the steer waits: Waiting = %+v, want %+v", conv.Runs[0].Waiting, want)
 			}
 			close(release) // the call ends only once the steer has been reported
@@ -103,12 +103,12 @@ func TestSteerDuringCall(t *testing.T) {
 		model.UserText("Use pnpm."),
 	})
 
-	conv, err := h.Read(c.ID())
+	conv, err := h.Read(c.ID(), Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(conv.Runs) != 1 || len(conv.Runs[0].Turns) != 2 || len(conv.Runs[0].Waiting) != 0 ||
-		!reflect.DeepEqual(withoutSent(conv.Runs[0].Turns[1].Inputs), []model.Message{model.UserText("Use pnpm.")}) {
+		!reflect.DeepEqual(texts(conv.Runs[0].Turns[1].Inputs), []string{"Use pnpm."}) {
 		t.Errorf("Read = %+v; want one run whose second turn has the steer, and nothing waiting", conv.Runs)
 	}
 }
@@ -259,11 +259,11 @@ func TestAbortDropsWaitingInputs(t *testing.T) {
 	if last := history[len(history)-1]; !reflect.DeepEqual(last, model.UserText("Again.")) || len(history) != 4 {
 		t.Errorf("the next run's history = %+v; want the aborted run, then only the new input", history)
 	}
-	conv, err := h.Read(c.ID())
+	conv, err := h.Read(c.ID(), Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []model.Message{model.UserText("Use pnpm.")}; !reflect.DeepEqual(withoutSent(conv.Runs[0].Dropped), want) {
+	if want := []string{"Use pnpm."}; !reflect.DeepEqual(texts(conv.Runs[0].Dropped), want) {
 		t.Errorf("the aborted run's dropped inputs = %+v, want %+v", conv.Runs[0].Dropped, want)
 	}
 }
@@ -286,7 +286,7 @@ func TestFailureDropsWaitingInputs(t *testing.T) {
 		InputDropped{InputID{2}},
 		RunFailed{Failure: "bad request", Kind: FailureOther},
 	})
-	conv, err := h.Read(c.ID())
+	conv, err := h.Read(c.ID(), Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,11 +442,11 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 				}
 			}
 
-			conv, err := h.Read(id)
+			conv, err := h.Read(id, Window{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := []model.Message{model.UserText("Use pnpm.")}; len(conv.Runs) != 1 || !reflect.DeepEqual(withoutSent(conv.Runs[0].Dropped), want) {
+			if want := []string{"Use pnpm."}; len(conv.Runs) != 1 || !reflect.DeepEqual(texts(conv.Runs[0].Dropped), want) {
 				t.Errorf("runs = %+v; want one run, with the steer dropped", conv.Runs)
 			}
 		})

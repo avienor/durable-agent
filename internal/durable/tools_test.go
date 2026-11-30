@@ -92,7 +92,7 @@ func TestRunWithTools(t *testing.T) {
 		}
 	}
 
-	conv, err := h.Read(id)
+	conv, err := h.Read(id, Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestTurnLimit(t *testing.T) {
 	if len(m.requests) != 2 {
 		t.Errorf("sent %d requests, want 2", len(m.requests))
 	}
-	conv, _ := h.Read(id)
+	conv, _ := h.Read(id, Window{})
 	if run := conv.Runs[0]; run.StopReason != model.StopError || !strings.Contains(run.Failure, "2 turns") {
 		t.Errorf("run ended %q with failure %q, want error and the limit", run.StopReason, run.Failure)
 	}
@@ -376,7 +376,7 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 	if ran {
 		t.Error("the call ran after the abort")
 	}
-	conv, _ := h.Read(c.ID())
+	conv, _ := h.Read(c.ID(), Window{})
 	if res := conv.Runs[0].Turns[0].Calls[0].Result; res == nil || !strings.Contains(res.Text, "aborted") {
 		t.Errorf("result = %+v, want aborted", res)
 	}
@@ -544,7 +544,7 @@ func TestResumeFinishesAnAbortCutOffByACrash(t *testing.T) {
 	if len(m.requests) != 0 {
 		t.Errorf("the model was asked %d times, want none", len(m.requests))
 	}
-	conv, _ := h.Read(id)
+	conv, _ := h.Read(id, Window{})
 	run := conv.Runs[0]
 	if run.StopReason != model.StopAborted || !strings.Contains(run.Turns[0].Calls[0].Result.Text, "aborted") {
 		t.Errorf("run = %+v, want it aborted with an aborted result", run)

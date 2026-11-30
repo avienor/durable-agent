@@ -292,7 +292,7 @@ func leave(h *durable.Harness, c *durable.Conv, printed <-chan error) error {
 
 // runGoesOn reports whether the conversation's last run has not ended.
 func runGoesOn(h *durable.Harness, id durable.ID) (bool, error) {
-	conv, err := h.Read(id)
+	conv, err := h.Read(id, durable.Window{Last: 1})
 	if errors.Is(err, durable.ErrNotFound) {
 		return false, nil // left before the first line: nothing was stored
 	}
@@ -442,7 +442,7 @@ func show(arg string) error {
 	}
 	defer h.Close()
 
-	c, err := h.Read(id)
+	c, err := h.Read(id, durable.Window{})
 	if err != nil {
 		return err
 	}
@@ -450,7 +450,7 @@ func show(arg string) error {
 		answer, ok := r.Answer()
 		for i, turn := range r.Turns {
 			for _, in := range turn.Inputs {
-				fmt.Printf("user: %s\n", in.Text())
+				fmt.Printf("user: %s\n", in.Text)
 			}
 			for n, a := range turn.Attempts {
 				if a.Failure != "" {
@@ -471,7 +471,7 @@ func show(arg string) error {
 		if !ok {
 			fmt.Printf("assistant: unfinished; run iona resume %s\n", id)
 			for _, in := range r.Waiting {
-				fmt.Printf("  waiting: %s\n", in.Text())
+				fmt.Printf("  waiting: %s\n", in.Text)
 			}
 			continue
 		}
@@ -483,7 +483,7 @@ func show(arg string) error {
 			fmt.Printf("  run failed: %s\n", r.Failure)
 		}
 		for _, in := range r.Dropped {
-			fmt.Printf("  not sent: %s\n", in.Text())
+			fmt.Printf("  not sent: %s\n", in.Text)
 		}
 	}
 	return nil

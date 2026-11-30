@@ -163,7 +163,7 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	}
 	closeConv(t, c)
 
-	conv, err := h.Read(c.ID())
+	conv, err := h.Read(c.ID(), Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	if !reflect.DeepEqual(evs, want) || len(clock.slept) != 1 {
 		t.Errorf("resumed with %+v after waiting %v,\nwant %+v after one backoff", evs, clock.slept, want)
 	}
-	conv, _ = h.Read(c.ID())
+	conv, _ = h.Read(c.ID(), Window{})
 	if cut := conv.Runs[0].Turns[0].Attempts[0]; !strings.HasPrefix(cut.Failure, "interrupted") {
 		t.Errorf("cut-off attempt = %+v, want it failed as interrupted", cut)
 	}
@@ -256,12 +256,88 @@ func TestSendWithKeyStoresOnce(t *testing.T) {
 	if err != nil || again != first {
 		t.Fatalf("second Send = %v, %v; want %v, the first input", again, err, first)
 	}
-	conv, err := h.Read(c.ID())
+	conv, err := h.Read(c.ID(), Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(conv.Runs) != 1 {
 		t.Errorf("the conversation has %d runs, want 1: %+v", len(conv.Runs), conv.Runs)
+	}
+}
+
+// A frontend finds each input it sent by the key it gave, and each run by
+// its place in the conversation.
+func TestReadGivesKeysAndOrdinals(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Paris")}},
+		{deltas: []model.TextDelta{text(0, "Berlin")}},
+	}}
+	h := open(t, m)
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	sent := []Input{{Text: "Capital of France?", Key: "k1"}, {Text: "And Germany?"}}
+	for _, in := range sent {
+		if _, err := c.Send(in); err != nil {
+			t.Fatal(err)
+		}
+		takeRun(t, c, nil)
+	}
+
+	conv, err := h.Read(c.ID(), Window{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ordinals []int
+	var got []Input
+	for _, r := range conv.Runs {
+		ordinals = append(ordinals, r.Ordinal)
+		for _, in := range r.Turns[0].Inputs {
+			got = append(got, Input{Text: in.Text, Key: in.Key})
+		}
+	}
+	if !reflect.DeepEqual(ordinals, []int{1, 2}) {
+		t.Errorf("ordinals = %v, want [1 2]", ordinals)
+	}
+	if !reflect.DeepEqual(got, sent) {
+		t.Errorf("inputs = %+v, want %+v", got, sent)
+	}
+}
+
+// A frontend reads the newest runs of a conversation that never resets, and
+// reads again from the run that may still change.
+func TestReadWindow(t *testing.T) {
+	m := &fakeModel{}
+	for _, s := range []string{"One", "Two", "Three"} {
+		m.replies = append(m.replies, fakeReply{deltas: []model.TextDelta{text(0, s)}})
+	}
+	h := open(t, m)
+	id, _ := ask(t, h, ID{}, "gpt-a", "1?")
+	ask(t, h, id, "", "2?")
+	ask(t, h, id, "", "3?")
+
+	for _, tc := range []struct {
+		w    Window
+		want []int
+	}{
+		{Window{}, []int{1, 2, 3}},
+		{Window{Last: 2}, []int{2, 3}},
+		{Window{From: 2}, []int{2, 3}},
+		{Window{From: 3, Last: 5}, []int{3}},
+	} {
+		conv, err := h.Read(id, tc.w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for _, r := range conv.Runs {
+			got = append(got, r.Ordinal)
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Read(%+v) gave runs %v, want %v", tc.w, got, tc.want)
+		}
 	}
 }
 

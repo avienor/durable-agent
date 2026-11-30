@@ -109,6 +109,15 @@ func withoutSent[M model.HistoryMessage](msgs []M) []M {
 	return out
 }
 
+// texts returns the text of each input in ins.
+func texts(ins []Input) []string {
+	var out []string
+	for _, in := range ins {
+		out = append(out, in.Text)
+	}
+	return out
+}
+
 // clock is a fake clock: a sleep moves it forward at once and is recorded.
 type clock struct {
 	t     time.Time

@@ -76,13 +76,13 @@ func cutOff(t *testing.T, replies ...error) (*durable.Harness, *durable.Conv) {
 // its last run has ended.
 func firstInputs(t *testing.T, h *durable.Harness, id durable.ID) ([]string, bool) {
 	t.Helper()
-	conv, err := h.Read(id)
+	conv, err := h.Read(id, durable.Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var texts []string
 	for _, r := range conv.Runs {
-		texts = append(texts, r.Turns[0].Inputs[0].Text())
+		texts = append(texts, r.Turns[0].Inputs[0].Text)
 	}
 	return texts, conv.Runs[len(conv.Runs)-1].StopReason != ""
 }

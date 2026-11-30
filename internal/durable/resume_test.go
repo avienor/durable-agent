@@ -30,7 +30,7 @@ func TestResumeAfterCrash(t *testing.T) {
 		t.Errorf("resumed with %+v after waiting %v,\nwant %+v after 1s", evs, c.slept, want)
 	}
 
-	conv, err := h.Read(id)
+	conv, err := h.Read(id, Window{})
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestAbortAfterBackoff(t *testing.T) {
 	if len(m.requests) != 1 {
 		t.Errorf("sent %d requests, want only the first attempt's", len(m.requests))
 	}
-	conv, err := h.Read(id)
+	conv, err := h.Read(id, Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestOpenFindsNothingToResume(t *testing.T) {
 		}
 		closeConv(t, c)
 	}
-	if _, err := h.Read(newID()); !errors.Is(err, ErrNotFound) {
+	if _, err := h.Read(newID(), Window{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Read of an unknown conversation: err = %v, want ErrNotFound", err)
 	}
 }
@@ -224,7 +224,7 @@ func TestConversationBusy(t *testing.T) {
 		if _, err := other.Open(c.ID(), ""); !errors.Is(err, ErrBusy) {
 			t.Errorf("Open from another harness: err = %v, want ErrBusy", err)
 		}
-		if _, err := other.Read(c.ID()); err != nil {
+		if _, err := other.Read(c.ID(), Window{}); err != nil {
 			t.Errorf("Read from another harness: %v", err)
 		}
 	})

@@ -141,7 +141,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 		if err := h.reportQueued(r, f); err != nil {
 			return nil, err
 		}
-		s, err := h.load(r)
+		s, err := load(h.db, r)
 		if err != nil {
 			return nil, err
 		}

@@ -166,14 +166,13 @@ func TestOpenUpgrades(t *testing.T) {
 			}
 
 			pid, _ := ParseID(id)
-			c, err := h.Read(pid)
+			c, err := h.Read(pid, Window{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			first := c.Runs[0].Turns[0]
-			question := model.UserText("Hi?")
-			question.Sent = time.UnixMilli(2) // the start of the run's first attempt
-			if want := []model.Message{question}; !reflect.DeepEqual(first.Inputs, want) {
+			// The input gets the start of its run's first attempt.
+			if want := []Input{{Text: "Hi?", Sent: time.UnixMilli(2)}}; !reflect.DeepEqual(first.Inputs, want) {
 				t.Errorf("old run's inputs = %+v, want %+v", first.Inputs, want)
 			}
 			if answer, ok := c.Runs[0].Answer(); !ok || answer.Text() != "Hello" {

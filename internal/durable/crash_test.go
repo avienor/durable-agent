@@ -206,7 +206,7 @@ func TestResumeAfterSIGKILL(t *testing.T) {
 	useClock(h)
 
 	resume(t, h, id)
-	conv, err := h.Read(id)
+	conv, err := h.Read(id, Window{})
 	if err != nil {
 		t.Fatal(err)
 	}

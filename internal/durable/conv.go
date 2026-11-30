@@ -288,7 +288,7 @@ type frontend struct {
 // reportQueued gives f an InputQueued for each input waiting on r that it
 // has not been given one for.
 func (h *Harness) reportQueued(r run, f *frontend) error {
-	ins, err := h.inputs(r.id)
+	ins, err := inputs(h.db, r.id)
 	if err != nil {
 		return err
 	}
@@ -332,7 +332,7 @@ func (h *Harness) reportDropped(r run, emit func(Event) error) error {
 }
 
 func (h *Harness) reportInputs(r run, emit func(Event) error, event func(input) Event) error {
-	ins, err := h.inputs(r.id)
+	ins, err := inputs(h.db, r.id)
 	if err != nil {
 		return err
 	}

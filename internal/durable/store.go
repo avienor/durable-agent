@@ -34,6 +34,7 @@ const (
 type input struct {
 	id    int64
 	text  string
+	key   string
 	sent  time.Time
 	state inputState
 	after int // the attempt it joined after; 0 when it joined before the first turn
@@ -44,6 +45,11 @@ func (in input) message() model.Message {
 	msg := model.UserText(in.text)
 	msg.Sent = in.sent
 	return msg
+}
+
+// stored returns in as Read gives it to a frontend.
+func (in input) stored() Input {
+	return Input{Text: in.text, Key: in.key, Sent: in.sent}
 }
 
 type querier interface {
@@ -231,9 +237,9 @@ func (h *Harness) adoptDir(q querier, id ID) error {
 
 // workdir returns the directory conversation id's tools run in, or "" for
 // the process's own.
-func (h *Harness) workdir(id ID) (string, error) {
+func workdir(q querier, id ID) (string, error) {
 	var dir string
-	err := h.db.QueryRow(`SELECT dir FROM workdirs WHERE conversation_id = ?`, id.s).Scan(&dir)
+	err := q.QueryRow(`SELECT dir FROM workdirs WHERE conversation_id = ?`, id.s).Scan(&dir)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -528,7 +534,7 @@ func setResult(q querier, r run, attempt, part int, res model.ToolResultMessage)
 // output stored for it, the run ends as aborted, and its waiting inputs are
 // dropped. It returns those results and inputs.
 func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, []input, error) {
-	s, err := h.load(r)
+	s, err := load(h.db, r)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -589,7 +595,7 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, []input, error)
 // otherwise it gets an interrupted result with the output stored before the
 // crash. A call cut off maxAttempts times gets an error result instead.
 func (h *Harness) recover(r run, f *frontend) (Event, error) {
-	s, err := h.load(r)
+	s, err := load(h.db, r)
 	if err != nil {
 		return nil, err
 	}
@@ -673,16 +679,16 @@ func (h *Harness) recover(r run, f *frontend) (Event, error) {
 	return nil, nil
 }
 
-func (h *Harness) load(r run) (runState, error) {
+func load(q querier, r run) (runState, error) {
 	s := runState{run: r}
-	err := h.db.QueryRow(`SELECT max_turns, abort_requested_ms IS NOT NULL FROM run_control WHERE run_id = ?`, r.id).
+	err := q.QueryRow(`SELECT max_turns, abort_requested_ms IS NOT NULL FROM run_control WHERE run_id = ?`, r.id).
 		Scan(&s.maxTurns, &s.aborting)
 	if err != nil {
 		return runState{}, fmt.Errorf("read run %d: %w", r.ordinal, err)
 	}
 
 	byNumber := map[int]int{} // attempt number -> index in s.attempts
-	err = each(h.db, func(rows *sql.Rows) error {
+	err = each(q, func(rows *sql.Rows) error {
 		var a attemptState
 		var reason, failure, kind sql.NullString
 		var retryAt sql.NullInt64
@@ -706,7 +712,7 @@ func (h *Harness) load(r run) (runState, error) {
 		return runState{}, err
 	}
 
-	err = each(h.db, func(rows *sql.Rows) error {
+	err = each(q, func(rows *sql.Rows) error {
 		var n int
 		var c callState
 		var result sql.NullString
@@ -726,7 +732,7 @@ func (h *Harness) load(r run) (runState, error) {
 		return runState{}, err
 	}
 
-	err = each(h.db, func(rows *sql.Rows) error {
+	err = each(q, func(rows *sql.Rows) error {
 		var n, part int
 		var tr toolRun
 		var replay, keep string
@@ -770,10 +776,15 @@ type storedRun struct {
 	failure string
 }
 
-// runs returns conversation id's runs up to ordinal last, in order.
-func (h *Harness) runs(id ID, last int) ([]storedRun, error) {
+// runs returns the runs of conversation id that w picks, up to ordinal
+// through, in order.
+func runs(q querier, id ID, w Window, through int) ([]storedRun, error) {
+	last := w.Last
+	if last == 0 {
+		last = -1 // SQLite's LIMIT for no limit
+	}
 	var list []storedRun
-	err := each(h.db, func(rows *sql.Rows) error {
+	err := each(q, func(rows *sql.Rows) error {
 		var s storedRun
 		var reason, failure sql.NullString
 		if err := rows.Scan(&s.id, &s.ordinal, &s.model, &reason, &failure); err != nil {
@@ -782,38 +793,48 @@ func (h *Harness) runs(id ID, last int) ([]storedRun, error) {
 		s.reason, s.failure = model.StopReason(reason.String), failure.String
 		list = append(list, s)
 		return nil
-	}, `SELECT r.id, r.ordinal, r.model, r.stop_reason, c.failure
+	}, `SELECT * FROM (SELECT r.id, r.ordinal, r.model, r.stop_reason, c.failure
 		FROM runs r JOIN run_control c ON c.run_id = r.id
-		WHERE r.conversation_id = ? AND r.ordinal <= ? ORDER BY r.ordinal`, id.s, last)
+		WHERE r.conversation_id = ? AND r.ordinal >= ? AND r.ordinal <= ? ORDER BY r.ordinal DESC LIMIT ?)
+		ORDER BY ordinal`, id.s, w.From, through, last)
 	return list, err
 }
 
 // inputs returns run's inputs in the order they were sent.
-func (h *Harness) inputs(run int64) ([]input, error) {
+func inputs(q querier, run int64) ([]input, error) {
 	var list []input
-	err := each(h.db, func(rows *sql.Rows) error {
+	err := each(q, func(rows *sql.Rows) error {
 		var in input
 		var sent int64
-		if err := rows.Scan(&in.id, &in.text, &sent, &in.state, &in.after); err != nil {
+		if err := rows.Scan(&in.id, &in.text, &in.key, &sent, &in.state, &in.after); err != nil {
 			return err
 		}
 		in.sent = time.UnixMilli(sent)
 		list = append(list, in)
 		return nil
-	}, `SELECT id, text, sent_ms, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
+	}, `SELECT id, text, COALESCE(key, ''), sent_ms, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
 	return list, err
 }
 
-// joinedAfter returns, as user messages, the inputs in list that joined
-// after attempt n, or before the first turn when n is 0.
-func joinedAfter(list []input, n int) []model.Message {
-	var msgs []model.Message
+// joinedAfter returns the inputs in list that joined after attempt n, or
+// before the first turn when n is 0.
+func joinedAfter(list []input, n int) []input {
+	var joined []input
 	for _, in := range list {
 		if in.state == inputJoined && in.after == n {
-			msgs = append(msgs, in.message())
+			joined = append(joined, in)
 		}
 	}
-	return msgs
+	return joined
+}
+
+// storedInputs returns list as Read gives it to a frontend.
+func storedInputs(list []input) []Input {
+	var out []Input
+	for _, in := range list {
+		out = append(out, in.stored())
+	}
+	return out
 }
 
 // history returns the messages to send for r: every earlier run, then r so
@@ -822,20 +843,20 @@ func joinedAfter(list []input, n int) []model.Message {
 // that joined after them. Failed attempts of a turn are never sent, and
 // neither are inputs that did not join.
 func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
-	list, err := h.runs(id, r.ordinal)
+	list, err := runs(h.db, id, Window{}, r.ordinal)
 	if err != nil {
 		return nil, err
 	}
 	var msgs []model.HistoryMessage
 	for _, sr := range list {
-		ins, err := h.inputs(sr.id)
+		ins, err := inputs(h.db, sr.id)
 		if err != nil {
 			return nil, err
 		}
-		for _, m := range joinedAfter(ins, 0) {
-			msgs = append(msgs, m)
+		for _, in := range joinedAfter(ins, 0) {
+			msgs = append(msgs, in.message())
 		}
-		s, err := h.load(sr.run)
+		s, err := load(h.db, sr.run)
 		if err != nil {
 			return nil, err
 		}
@@ -848,7 +869,7 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 			if a.closesTurn() {
 				reason = model.Stop
 			}
-			msg, err := h.message(sr.id, a.n, sr.model, reason)
+			msg, err := message(h.db, sr.id, a.n, sr.model, reason)
 			if err != nil {
 				return nil, err
 			}
@@ -858,22 +879,22 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 					msgs = append(msgs, *c.result)
 				}
 			}
-			for _, m := range joinedAfter(ins, a.n) {
-				msgs = append(msgs, m)
+			for _, in := range joinedAfter(ins, a.n) {
+				msgs = append(msgs, in.message())
 			}
 		}
 	}
 	return msgs, nil
 }
 
-func (h *Harness) message(run int64, n int, slug string, reason model.StopReason) (model.Message, error) {
+func message(q querier, run int64, n int, slug string, reason model.StopReason) (model.Message, error) {
 	texts := map[int]*strings.Builder{}
 	opaque := map[int]string{}
 	calls := map[int]model.ToolCall{}
 	size := 0
 	grow := func(part int) { size = max(size, part+1) }
 
-	err := each(h.db, func(rows *sql.Rows) error {
+	err := each(q, func(rows *sql.Rows) error {
 		var part int
 		var text string
 		if err := rows.Scan(&part, &text); err != nil {
@@ -889,7 +910,7 @@ func (h *Harness) message(run int64, n int, slug string, reason model.StopReason
 	if err != nil {
 		return model.Message{}, err
 	}
-	err = each(h.db, func(rows *sql.Rows) error {
+	err = each(q, func(rows *sql.Rows) error {
 		var part int
 		var o string
 		if err := rows.Scan(&part, &o); err != nil {
@@ -902,7 +923,7 @@ func (h *Harness) message(run int64, n int, slug string, reason model.StopReason
 	if err != nil {
 		return model.Message{}, err
 	}
-	err = each(h.db, func(rows *sql.Rows) error {
+	err = each(q, func(rows *sql.Rows) error {
 		var part int
 		var c model.ToolCall
 		if err := rows.Scan(&part, &c.ID, &c.Name, &c.Arguments, &c.Opaque); err != nil {
@@ -931,44 +952,49 @@ func (h *Harness) message(run int64, n int, slug string, reason model.StopReason
 	return msg, nil
 }
 
-// Read returns the conversation's runs with every turn, attempt and tool
-// call. It takes no lock, so it can read a conversation another process is
-// running. It reads with several queries, so a run in progress may show
-// what arrived between them.
-func (h *Harness) Read(id ID) (Conversation, error) {
-	if err := exists(h.db, id); err != nil {
-		return Conversation{}, err
-	}
-	dir, err := h.workdir(id)
+// Read returns the runs of the conversation that w picks, with every turn,
+// attempt and tool call. It takes no lock, so it can read a conversation
+// another process is running. It reads in one transaction, so a run in
+// progress shows as one commit left it.
+func (h *Harness) Read(id ID, w Window) (Conversation, error) {
+	tx, err := h.db.Begin()
 	if err != nil {
 		return Conversation{}, err
 	}
-	list, err := h.runs(id, int(^uint(0)>>1))
+	defer tx.Rollback()
+	if err := exists(tx, id); err != nil {
+		return Conversation{}, err
+	}
+	dir, err := workdir(tx, id)
+	if err != nil {
+		return Conversation{}, err
+	}
+	list, err := runs(tx, id, w, int(^uint(0)>>1))
 	if err != nil {
 		return Conversation{}, err
 	}
 	c := Conversation{ID: id, Dir: dir}
 	for _, sr := range list {
-		s, err := h.load(sr.run)
+		s, err := load(tx, sr.run)
 		if err != nil {
 			return Conversation{}, err
 		}
-		ins, err := h.inputs(sr.id)
+		ins, err := inputs(tx, sr.id)
 		if err != nil {
 			return Conversation{}, err
 		}
-		out := Run{Model: sr.model, StopReason: sr.reason, Failure: sr.failure}
+		out := Run{Ordinal: sr.ordinal, Model: sr.model, StopReason: sr.reason, Failure: sr.failure}
 		for _, in := range ins {
 			switch in.state {
 			case inputWaiting:
-				out.Waiting = append(out.Waiting, in.message())
+				out.Waiting = append(out.Waiting, in.stored())
 			case inputDropped:
-				out.Dropped = append(out.Dropped, in.message())
+				out.Dropped = append(out.Dropped, in.stored())
 			}
 		}
-		turn := Turn{Inputs: joinedAfter(ins, 0)}
+		turn := Turn{Inputs: storedInputs(joinedAfter(ins, 0))}
 		for i, a := range s.attempts {
-			msg, err := h.message(sr.id, a.n, sr.model, a.reason)
+			msg, err := message(tx, sr.id, a.n, sr.model, a.reason)
 			if err != nil {
 				return Conversation{}, err
 			}
@@ -984,7 +1010,7 @@ func (h *Harness) Read(id ID) (Conversation, error) {
 				turn.Calls = append(turn.Calls, call)
 			}
 			out.Turns = append(out.Turns, turn)
-			turn = Turn{Inputs: joinedAfter(ins, a.n)}
+			turn = Turn{Inputs: storedInputs(joinedAfter(ins, a.n))}
 		}
 		c.Runs = append(c.Runs, out)
 	}

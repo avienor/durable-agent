@@ -136,23 +136,28 @@ type Conversation struct {
 	Runs []Run
 }
 
+// Window picks the runs Read returns: those from the run numbered From, and
+// of those the Last newest. The zero Window picks every run.
+type Window struct{ From, Last int }
+
 // Run is the turns that answered the user's inputs, from the first input
 // until the model finished an answer or the run ended without one.
 type Run struct {
+	Ordinal    int              // its place in the conversation, counting from 1
 	Model      string           // the slug asked
 	StopReason model.StopReason // empty while the run is unfinished
 	Failure    string           // why it ended with error, when no attempt says
 	Turns      []Turn
-	Waiting    []model.Message // inputs stored but not yet joined, while the run is unfinished
-	Dropped    []model.Message // inputs never sent: the run failed or was aborted before they joined
+	Waiting    []Input // inputs stored but not yet joined, while the run is unfinished
+	Dropped    []Input // inputs never sent: the run failed or was aborted before they joined
 }
 
 // Turn is one response from the model: the inputs that joined just before
 // it, the attempts to get it, and the tool calls in it.
 type Turn struct {
-	Inputs   []model.Message // user messages, in the order they were sent
-	Attempts []Attempt       // only the last one went to the model
-	Calls    []Call          // the last attempt's calls, in order
+	Inputs   []Input   // in the order they were sent, each with the time it was sent
+	Attempts []Attempt // only the last one went to the model
+	Calls    []Call    // the last attempt's calls, in order
 }
 
 // Attempt is one request for a turn.

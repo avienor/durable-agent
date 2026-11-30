@@ -58,7 +58,7 @@ func (w eventWriter) Write(p []byte) (int, error) {
 // Open finds them cut off, as after a crash.
 func (h *Harness) runTools(ctx context.Context, id ID, r run, a attemptState, f *frontend) (Event, error) {
 	emit := f.emit
-	dir, err := h.workdir(id)
+	dir, err := workdir(h.db, id)
 	if err != nil {
 		return nil, err
 	}

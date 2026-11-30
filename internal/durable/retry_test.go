@@ -39,7 +39,7 @@ func TestRetries(t *testing.T) {
 	if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(c.slept, want) {
 		t.Errorf("waited %v, want %v", c.slept, want)
 	}
-	conv, err := h.Read(id)
+	conv, err := h.Read(id, Window{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestRetriesOnlyWhatMayPass(t *testing.T) {
 				t.Errorf("retried = %v, ended with %+v; want %v, %+v", retried, end(evs), tt.retry, want)
 			}
 			if want, ok := want.(RunFailed); ok {
-				c, err := h.Read(id)
+				c, err := h.Read(id, Window{})
 				if err != nil {
 					t.Fatal(err)
 				}
