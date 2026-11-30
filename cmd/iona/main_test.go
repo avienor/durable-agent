@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -155,5 +158,33 @@ func TestReadLinesReportsReadFailure(t *testing.T) {
 				t.Errorf("ended with %v, want %v", err, tt.want)
 			}
 		})
+	}
+}
+
+// A second iona serve that finds the address taken leaves current naming
+// the conversation the first one serves, even one with no input stored yet.
+func TestServeOnTakenAddressLeavesCurrent(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("IONA_HOME", dir)
+	first, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	current := filepath.Join(dir, "current")
+	const want = "6faf368f84a63b803c801ea1def888fb\n"
+	if err := os.WriteFile(current, []byte(want), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := serve(context.Background(), []string{"-addr", first.Addr().String()}); err == nil {
+		t.Fatal("serve on a taken address succeeded")
+	}
+	got, err := os.ReadFile(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("current = %q, want %q", got, want)
 	}
 }
