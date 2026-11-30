@@ -165,6 +165,7 @@ type Attempt struct {
 	Answer  model.Message // what arrived; its StopReason is empty while the attempt is open
 	Failure string        // why the attempt did not stop; empty if it did or is open
 	Kind    FailureKind
+	Seq     int // the Seq of the last Text in Answer; 0 before the first
 }
 
 // Call is a tool call and what became of it.

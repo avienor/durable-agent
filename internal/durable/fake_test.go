@@ -118,6 +118,19 @@ func texts(ins []Input) []string {
 	return out
 }
 
+// withoutPlaces returns evs with each Text's place zeroed, for tests about
+// what a run reports rather than where its text was committed.
+func withoutPlaces(evs []Event) []Event {
+	out := make([]Event, len(evs))
+	for i, ev := range evs {
+		if tx, ok := ev.(Text); ok {
+			ev = Text{Delta: tx.Delta}
+		}
+		out[i] = ev
+	}
+	return out
+}
+
 // clock is a fake clock: a sleep moves it forward at once and is recorded.
 type clock struct {
 	t     time.Time

@@ -25,8 +25,8 @@ func TestResumeAfterCrash(t *testing.T) {
 	id := crashRun(t, h, "Capital of France?")
 
 	evs := resume(t, h, id)
-	want := []Event{AttemptStarted{Turn: 1, Attempt: 2}, Text{text(0, "Paris")}, RunAnswered{}}
-	if !reflect.DeepEqual(evs, want) || !slices.Equal(c.slept, []time.Duration{time.Second}) {
+	want := []Event{AttemptStarted{Turn: 1, Attempt: 2}, Text{Delta: text(0, "Paris")}, RunAnswered{}}
+	if !reflect.DeepEqual(withoutPlaces(evs), want) || !slices.Equal(c.slept, []time.Duration{time.Second}) {
 		t.Errorf("resumed with %+v after waiting %v,\nwant %+v after 1s", evs, c.slept, want)
 	}
 

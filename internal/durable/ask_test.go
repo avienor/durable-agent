@@ -37,10 +37,10 @@ func TestSendContinuesConversation(t *testing.T) {
 	want := []Event{
 		InputJoined{InputID{1}}, // the database's first input
 		AttemptStarted{Turn: 1, Attempt: 1},
-		Text{text(0, "Pa")}, Text{text(0, "ris")}, Text{text(1, "!")},
+		Text{Delta: text(0, "Pa")}, Text{Delta: text(0, "ris")}, Text{Delta: text(1, "!")},
 		RunAnswered{},
 	}
-	if !reflect.DeepEqual(evs, want) {
+	if !reflect.DeepEqual(withoutPlaces(evs), want) {
 		t.Errorf("events = %+v,\nwant %+v", evs, want)
 	}
 	ask(t, h, id, "gpt-b", "And Germany?")
@@ -172,8 +172,8 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	}
 
 	evs := resume(t, h, c.ID())
-	want := []Event{AttemptStarted{Turn: 1, Attempt: 2}, Text{text(0, "Paris")}, RunAnswered{}}
-	if !reflect.DeepEqual(evs, want) || len(clock.slept) != 1 {
+	want := []Event{AttemptStarted{Turn: 1, Attempt: 2}, Text{Delta: text(0, "Paris")}, RunAnswered{}}
+	if !reflect.DeepEqual(withoutPlaces(evs), want) || len(clock.slept) != 1 {
 		t.Errorf("resumed with %+v after waiting %v,\nwant %+v after one backoff", evs, clock.slept, want)
 	}
 	conv, _ = h.Read(c.ID(), Window{})
@@ -338,6 +338,60 @@ func TestReadWindow(t *testing.T) {
 		if !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("Read(%+v) gave runs %v, want %v", tc.w, got, tc.want)
 		}
+	}
+}
+
+// A frontend that read a conversation while a run goes on drops each Text
+// the read already holds: one whose Seq is at most its attempt's Seq.
+func TestTextGivesItsPlaceInRead(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Hi")}},
+		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}},
+	}}
+	h := open(t, m)
+	id, _ := ask(t, h, ID{}, "gpt-a", "Hello")
+	c, err := h.Open(id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	if _, err := c.Send(Input{Text: "Capital of France?"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var texts []Text
+	var read Attempt
+	takeRun(t, c, func(ev Event) {
+		tx, ok := ev.(Text)
+		if !ok {
+			return
+		}
+		texts = append(texts, tx)
+		if len(texts) == 1 {
+			conv, err := h.Read(id, Window{From: tx.Run})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			read = conv.Runs[0].Turns[tx.Turn-1].Attempts[tx.Attempt-1]
+		}
+	})
+
+	want := []Text{
+		{Delta: text(0, "Pa"), Run: 2, Turn: 1, Attempt: 1, Seq: 1},
+		{Delta: text(0, "ris"), Run: 2, Turn: 1, Attempt: 1, Seq: 2},
+	}
+	if !reflect.DeepEqual(texts, want) {
+		t.Fatalf("texts = %+v,\nwant %+v", texts, want)
+	}
+	// The second delta may commit before the read: emit returns once the
+	// first is taken.
+	var held strings.Builder
+	for _, tx := range texts[:read.Seq] {
+		held.WriteString(tx.Delta.Text)
+	}
+	if read.Seq < 1 || read.Answer.Text() != held.String() {
+		t.Errorf("the read holds %q up to Seq %d, want the text of every Text up to it, %q", read.Answer.Text(), read.Seq, held.String())
 	}
 }
 

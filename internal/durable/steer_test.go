@@ -44,7 +44,7 @@ func send(t *testing.T, c *Conv, text string) {
 
 func checkEvents(t *testing.T, got, want []Event) {
 	t.Helper()
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(withoutPlaces(got), want) {
 		t.Errorf("events:\n got %+v\nwant %+v", got, want)
 	}
 }
@@ -169,7 +169,7 @@ func TestSteerWhileAnswering(t *testing.T) {
 	// The run waits to give the second delta until the first one's
 	// callback has returned, so the steer is committed before the answer.
 	first := takeRun(t, c, func(ev Event) {
-		if ev == (Text{Delta: text(0, "Pa")}) {
+		if tx, ok := ev.(Text); ok && tx.Delta == text(0, "Pa") {
 			send(t, c, "And Spain?")
 		}
 	})
@@ -212,7 +212,7 @@ func TestSteerStartsRunWithOpenedModel(t *testing.T) {
 	}
 	defer closeConv(t, c)
 	takeRun(t, c, func(ev Event) {
-		if ev == (Text{Delta: text(0, "Pa")}) {
+		if tx, ok := ev.(Text); ok && tx.Delta == text(0, "Pa") {
 			send(t, c, "And Spain?")
 		}
 	})
@@ -277,7 +277,7 @@ func TestFailureDropsWaitingInputs(t *testing.T) {
 	c := openConv(t, h, "Capital of France?")
 
 	evs := takeRun(t, c, func(ev Event) {
-		if ev == (Text{Delta: text(0, "Pa")}) {
+		if tx, ok := ev.(Text); ok && tx.Delta == text(0, "Pa") {
 			send(t, c, "And Spain?")
 		}
 	})

@@ -17,7 +17,14 @@ type (
 	// AttemptStarted reports that an attempt is about to send its request.
 	// Attempt counts from 1 in each turn; a later one is a retry.
 	AttemptStarted struct{ Turn, Attempt int }
-	Text           struct{ Delta model.TextDelta }
+	// Text is a delta the model wrote, committed as the Seq-th of attempt
+	// Attempt of turn Turn of run Run. Turn and Attempt count as in
+	// AttemptStarted, and as Read lists them, so a Read whose attempt has a
+	// Seq at least this one already holds the delta.
+	Text struct {
+		Delta                   model.TextDelta
+		Run, Turn, Attempt, Seq int
+	}
 	// CallStarted reports that a tool call is about to run. Execution is 1,
 	// and 2 and on when a crash or a Close cut the call off and it runs again.
 	CallStarted struct {

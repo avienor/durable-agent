@@ -261,6 +261,6 @@ func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emi
 		if err := h.appendDelta(r, st.n, seq, d); err != nil {
 			return err
 		}
-		return emit(Text{Delta: d})
+		return emit(Text{Delta: d, Run: r.ordinal, Turn: st.turn, Attempt: st.nth, Seq: seq})
 	})
 }

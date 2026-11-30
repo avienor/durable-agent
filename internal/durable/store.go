@@ -998,7 +998,12 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 			if err != nil {
 				return Conversation{}, err
 			}
-			turn.Attempts = append(turn.Attempts, Attempt{Answer: msg, Failure: a.failure, Kind: a.kind})
+			var seq int
+			err = tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM deltas WHERE run_id = ? AND attempt_no = ?`, sr.id, a.n).Scan(&seq)
+			if err != nil {
+				return Conversation{}, err
+			}
+			turn.Attempts = append(turn.Attempts, Attempt{Answer: msg, Failure: a.failure, Kind: a.kind, Seq: seq})
 			if !a.closesTurn() && i < len(s.attempts)-1 {
 				continue
 			}
