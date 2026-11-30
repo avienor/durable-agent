@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"time"
@@ -24,6 +25,9 @@ const (
 	queued = 1024
 	// writeTimeout closes a connection that stopped taking frames.
 	writeTimeout = 10 * time.Second
+	// unreadable is the reason a connection is closed when the hub cannot
+	// read the view to send it.
+	unreadable = "Iona could not read the conversation"
 )
 
 // Serve serves conversation c, which h holds, to the app over WebSocket
@@ -104,11 +108,17 @@ func (b *hub) run(ctx context.Context) error {
 				return nil
 			}
 			if err := b.handle(ev); err != nil {
-				return err
+				// Every view may now miss the change. Each app connects
+				// again and starts from the current view (ADR-0018).
+				log.Printf("appserver: %v; closing every connection", err)
+				for cl := range b.clients {
+					b.shut(cl, websocket.StatusInternalError, unreadable)
+				}
 			}
 		case cl := <-b.join:
 			if err := b.admit(cl); err != nil {
-				return err
+				log.Printf("appserver: %v; closing the new connection", err)
+				b.shut(cl, websocket.StatusInternalError, unreadable)
 			}
 		case cl := <-b.leave:
 			b.drop(cl)
@@ -157,14 +167,14 @@ func (b *hub) handle(ev durable.Event) error {
 	return nil
 }
 
-// admit sends cl the newest runs and adds it to the connections the hub
-// serves.
+// admit adds cl to the connections the hub serves and sends it the newest
+// runs.
 func (b *hub) admit(cl *client) error {
+	b.clients[cl] = true
 	conv, err := b.read(durable.Window{Last: viewRuns})
 	if err != nil {
 		return err
 	}
-	b.clients[cl] = true
 	for _, r := range conv.Runs {
 		b.sendRun(cl, r)
 	}
@@ -205,9 +215,14 @@ func (b *hub) push(cl *client, frame any) {
 	select {
 	case cl.out <- data:
 	default:
-		b.drop(cl)
-		go cl.conn.Close(websocket.StatusTryAgainLater, "the app fell behind")
+		b.shut(cl, websocket.StatusTryAgainLater, "the app fell behind")
 	}
+}
+
+// shut stops serving cl and closes its connection with code and reason.
+func (b *hub) shut(cl *client, code websocket.StatusCode, reason string) {
+	b.drop(cl)
+	go cl.conn.Close(code, reason)
 }
 
 func (b *hub) drop(cl *client) {
