@@ -12,3 +12,4 @@ pi does the same. Its `pi-chat` extension connects Telegram and Discord channels
 - The bot answers only its owner's Telegram account. Anyone can find a bot and write to it, and Iona answers from its owner's map.
 - Where Iona runs stays open. While the core is built it runs on the author's laptop. A reminder that must arrive while that laptop sleeps needs a machine that is always on, and that question is decided together with reminders.
 - What the map holds and how Iona learns it are still open.
+- [ADR-0017](0017-one-iona-process-serves-the-app-and-the-phone-reaches-it-over-a-private-network.md) replaces the Telegram bot with the Android app.

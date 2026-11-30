@@ -11,5 +11,5 @@
 ## Consequences
 
 - The application ID is `io.github.avienor.iona`. Google Play does not let an app change its ID after the first release.
-- The Telegram bot stays. The app is another thin frontend over the same core ([ADR-0001](0001-core-is-a-library.md)).
-- How the app reaches the core is still open. The Telegram bot fetches updates itself and needs no public address. The app has to reach the core, and a laptop that sleeps cannot answer it. That question is decided together with where Iona runs.
+- The app replaces the Telegram bot ([ADR-0017](0017-one-iona-process-serves-the-app-and-the-phone-reaches-it-over-a-private-network.md)). It is a thin frontend over the same core ([ADR-0001](0001-core-is-a-library.md)).
+- One Iona process serves the app, and the phone reaches it over a private network ([ADR-0017](0017-one-iona-process-serves-the-app-and-the-phone-reaches-it-over-a-private-network.md)).

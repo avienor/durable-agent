@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0017
+---
+
 # The Telegram frontend records which answers reached Telegram, in a file of its own
 
 When a run ends with an answer, the Telegram frontend sends the answer with `sendMessage`. If the process dies before that, or the laptop is offline, the answer is stored but the owner never sees it. Opening the conversation again does not show it either, because the run has ended and only an unfinished run goes on.

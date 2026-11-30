@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0017
+---
+
 # The bot token and the owner's ID live in a config file
 
 `iona telegram` reads the bot's token and the owner's Telegram user ID from `telegram-config.json` in Iona's directory, as `{"token": "...", "owner_id": 123}`. The owner writes it, and Iona never writes it. The delivery record Iona writes is a separate file, `telegram.json` ([ADR-0011](0011-the-telegram-frontend-records-which-answers-reached-telegram.md)).
