@@ -15,4 +15,5 @@ OpenClaw does the same. One gateway process on a host serves its channels, and i
 
 - Where Iona runs is a choice of setup. The same process runs on the author's laptop now and on a machine that is always on once reminders need one. While the laptop sleeps, the app gets no answer.
 - The owner installs and runs the private network. Iona does not configure it.
+- One `iona serve` runs for each Iona directory. It holds an exclusive `flock` on `~/.iona/serve.lock`, so a second one fails at once and leaves `current` alone.
 - The app and Iona talk over one WebSocket ([ADR-0018](0018-the-app-and-iona-talk-over-one-websocket.md)). How the app proves it belongs to the owner, and how an answer reaches the phone while the app is closed or offline, are still open.

@@ -43,8 +43,12 @@ func serve(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	lock, err := lockServe(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	// It listens first, so a serve that cannot listen leaves current alone.
-	// current may name the conversation another serve holds open.
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return err
@@ -63,6 +67,28 @@ func serve(ctx context.Context, args []string) (err error) {
 	defer closeConv(c, &err)
 	fmt.Fprintf(os.Stderr, "serving conversation %s on %s. Ctrl-C stops.\n", c.ID(), ln.Addr())
 	return appserver.Serve(ctx, ln, h, c)
+}
+
+// lockServe takes an exclusive flock on serve.lock in dir, or fails if
+// another iona serve holds it. A second serve could otherwise find that the
+// conversation current names has no input stored yet and replace current.
+// Closing the file releases the lock.
+func lockServe(dir string) (*os.File, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "serve.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("another iona serve is running: stop it and try again")
+		}
+		return nil, fmt.Errorf("lock %s: %w", f.Name(), err)
+	}
+	return f, nil
 }
 
 // openCurrent opens the conversation the file at path names, or a new one
