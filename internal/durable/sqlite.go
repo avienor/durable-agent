@@ -186,7 +186,7 @@ ALTER TABLE inputs ADD COLUMN sent_ms INTEGER NOT NULL DEFAULT 0;
 // openDB opens the database at path and creates the schema in an empty one.
 // It upgrades an older one only while busy returns nil.
 func openDB(path string, busy func() error) (*sql.DB, error) {
-	// ADR-0013 explains WAL with synchronous NORMAL. SQLite leaves foreign
+	// ADR-0003 explains WAL with synchronous NORMAL. SQLite leaves foreign
 	// keys off unless asked. _txlock=immediate takes the write lock at BEGIN,
 	// so a second writer waits there (up to busy_timeout) instead of failing
 	// halfway through its transaction. url.URL escapes the path, so a '#',
