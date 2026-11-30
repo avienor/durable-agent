@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -957,7 +958,9 @@ func message(q querier, run int64, n int, slug string, reason model.StopReason) 
 // another process is running. It reads in one transaction, so a run in
 // progress shows as one commit left it.
 func (h *Harness) Read(id ID, w Window) (Conversation, error) {
-	tx, err := h.db.Begin()
+	// A read-only transaction begins deferred, not with the write lock
+	// _txlock=immediate takes, so it does not wait for another process's run.
+	tx, err := h.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Conversation{}, err
 	}
