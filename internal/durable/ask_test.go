@@ -341,6 +341,32 @@ func TestReadWindow(t *testing.T) {
 	}
 }
 
+// iona show reads a conversation while iona serve, another process, holds
+// the database's write lock in the middle of a run.
+func TestReadWhileAnotherProcessWrites(t *testing.T) {
+	dir := t.TempDir()
+	h, err := Open(dir, &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Hi")}}}}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	id, _ := ask(t, h, ID{}, "gpt-a", "Hello?")
+	other, err := Open(dir, &fakeModel{}, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tx, err := other.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	if _, err := h.Read(id, Window{}); err != nil {
+		t.Fatalf("Read while another process writes: %v", err)
+	}
+}
+
 // A frontend that read a conversation while a run goes on drops each Text
 // the read already holds: one whose Seq is at most its attempt's Seq.
 func TestTextGivesItsPlaceInRead(t *testing.T) {
