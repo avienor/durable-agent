@@ -36,6 +36,13 @@ func serve(ctx context.Context, args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	// It listens first, so a serve that cannot listen leaves current alone.
+	// current may name the conversation another serve holds open.
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 
 	h, err := harness()
 	if err != nil {
@@ -47,10 +54,6 @@ func serve(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	defer closeConv(c, &err)
-	ln, err := net.Listen("tcp", *addr)
-	if err != nil {
-		return err
-	}
 	fmt.Fprintf(os.Stderr, "serving conversation %s on %s. Ctrl-C stops.\n", c.ID(), ln.Addr())
 	return appserver.Serve(ctx, ln, h, c)
 }
