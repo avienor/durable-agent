@@ -9,8 +9,10 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/avienor/iona/internal/appserver"
 	"github.com/avienor/iona/internal/durable"
@@ -18,10 +20,15 @@ import (
 )
 
 // serve holds the owner's one conversation open and serves it to the app on
-// -addr until Ctrl-C (ADR-0017). The file current in Iona's directory names
-// the conversation, so a restart goes on with it (ADR-0010). Stopping leaves
-// a run going on unfinished, and the next serve goes on with it.
+// -addr until Ctrl-C or SIGTERM (ADR-0017). The file current in Iona's
+// directory names the conversation, so a restart goes on with it (ADR-0010).
+// Stopping leaves a run going on unfinished, and the next serve goes on with
+// it.
 func serve(ctx context.Context, args []string) (err error) {
+	// A service manager stops serve with SIGTERM, which then closes the
+	// conversation as Ctrl-C does.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
+	defer stop()
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	addr := flags.String("addr", "127.0.0.1:7777", "the address to listen on, one the phone reaches over the private network")
