@@ -84,13 +84,72 @@ class ScreenTest {
     }
 
     @Test
-    fun anErrorResponseMarksItsMessageAsNotSent() {
+    fun anErrorResponseMarksItsMessageAsNotSentAndASuccessAsStored() {
         val screen = queued.after(
             """{"id":"k3","error":"disk full"}""",
             """{"id":"k2","result":{}}""",
         )
 
-        assertEquals(listOf(selam, orada.copy(failure = "disk full")), screen.outbox)
+        assertEquals(listOf(selam.copy(stored = true), orada.copy(failure = "disk full")), screen.outbox)
+        assertEquals(emptyList<Outgoing>(), screen.toSend)
+        assertEquals(listOf(selam, orada), queued.toSend)
+    }
+
+    @Test
+    fun anInputAnotherFrontendSentHasNoKeyAndKeepsItsRun() {
+        val screen = Screen().after(
+            """{"event":"run","run":{"ordinal":1,"stop":"stop","rows":[
+                {"type":"input","text":"terminalden","sent":"2026-12-01T10:00:00+03:00","state":"joined"},
+                {"type":"answer","turn":1,"attempt":1,"parts":["Tamam."]}
+            ]}}""",
+        )
+
+        assertEquals(
+            listOf(Row.Input(key = "", text = "terminalden", state = InputState.Joined), Row.Answer(turn = 1, attempt = 1, parts = listOf("Tamam."))),
+            screen.runs.single().rows,
+        )
+    }
+
+    // Iona sends the newest runs when a connection opens, and a run the app
+    // held from before may have ended while nobody watched.
+    @Test
+    fun aNewConnectionStartsOverFromWhatIonaSends() {
+        val before = queued.after(
+            """{"id":"k2","result":{}}""",
+            """{"event":"run","run":{"ordinal":1,"stop":"","rows":[]}}""",
+        )
+
+        val offline = reduce(before, Linked(Link.Offline))
+        val online = reduce(offline, Linked(Link.Online))
+
+        assertEquals(before.runs, offline.runs)
+        assertEquals(emptyList<Run>(), online.runs)
+        assertEquals(listOf(orada), online.outbox)
+    }
+
+    @Test
+    fun aStopIonaRefusedShowsUntilTheRunEnds() {
+        val going = """{"event":"run","run":{"ordinal":1,"stop":"","rows":[]}}"""
+        val refused = Screen().after(going, """{"id":"abort-1","error":"store down"}""", going)
+        val ended = refused.after("""{"event":"run","run":{"ordinal":1,"stop":"stop","rows":[]}}""")
+
+        assertEquals("store down", refused.refusal)
+        assertEquals("", ended.refusal)
+    }
+
+    @Test
+    fun theOutboxReadsBackAsItWasWritten() {
+        val outbox = listOf(selam.copy(stored = true), orada.copy(failure = "disk full"))
+
+        assertEquals(outbox, outboxFrom(outboxText(outbox)))
+    }
+
+    @Test
+    fun aMessageFitsOnlyIfItsRequestFitsWhatIonaReads() {
+        assertEquals(true, fitsInRequest("selam"))
+        assertEquals(false, fitsInRequest("a".repeat(REQUEST_LIMIT)))
+        // JSON writes a newline as two bytes.
+        assertEquals(false, fitsInRequest("\n".repeat(REQUEST_LIMIT / 2)))
     }
 
     @Test

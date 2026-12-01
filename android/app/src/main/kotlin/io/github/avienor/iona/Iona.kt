@@ -1,8 +1,13 @@
 package io.github.avienor.iona
 
+import android.app.Application
+import android.util.AtomicFile
 import android.util.Log
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
+import java.io.FileNotFoundException
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
@@ -29,11 +34,16 @@ private val longestWait = 30.seconds
  * OkHttp calls back on its own threads; every callback moves to the main
  * thread, so only the main thread touches the fields below.
  */
-class Iona : ViewModel() {
-    private val state = MutableStateFlow(Screen())
+class Iona(application: Application) : AndroidViewModel(application) {
+    // The outbox is written to disk on every change, before the composer
+    // empties, so a message survives the system ending the process.
+    private val outboxFile = AtomicFile(File(application.filesDir, "outbox.json"))
+    private val state = MutableStateFlow(Screen(outbox = readOutbox()))
     val screen: StateFlow<Screen> = state.asStateFlow()
 
-    private val client = OkHttpClient()
+    // A connection that dies without a close, such as a phone that lost its
+    // network, fails its next ping and reaches dropped.
+    private val client = OkHttpClient.Builder().pingInterval(Duration.ofSeconds(20)).build()
     private var socket: WebSocket? = null
     private var wait = 1.seconds
 
@@ -48,14 +58,34 @@ class Iona : ViewModel() {
         if (state.value.link == Link.Online) socket?.send(sendRequest(message))
     }
 
-    // An abort goes once. Sent again after a reconnect, it could stop a run
-    // the owner started since (ADR-0018).
+    // An abort goes once, and only on an open connection. Sent again after a
+    // reconnect, or queued while one opens, it could stop a run the owner
+    // started since (ADR-0018).
     fun abort() {
-        socket?.send(abortRequest("abort-${UUID.randomUUID()}"))
+        if (state.value.link == Link.Online) socket?.send(abortRequest("abort-${UUID.randomUUID()}"))
     }
 
     private fun apply(event: Event) {
-        state.value = reduce(state.value, event)
+        val before = state.value
+        state.value = reduce(before, event)
+        if (state.value.outbox != before.outbox) writeOutbox(state.value.outbox)
+    }
+
+    private fun readOutbox(): List<Outgoing> = try {
+        outboxFrom(outboxFile.readFully().decodeToString())
+    } catch (_: FileNotFoundException) {
+        emptyList()
+    }
+
+    private fun writeOutbox(outbox: List<Outgoing>) {
+        val out = outboxFile.startWrite()
+        try {
+            out.write(outboxText(outbox).encodeToByteArray())
+            outboxFile.finishWrite(out)
+        } catch (e: Exception) {
+            outboxFile.failWrite(out)
+            throw e
+        }
     }
 
     private fun connect() {
@@ -85,9 +115,7 @@ class Iona : ViewModel() {
         wait = 1.seconds
         apply(Linked(Link.Online))
         // Iona stores a message sent again with the same key once (ADR-0009).
-        for (message in state.value.outbox) {
-            if (message.failure.isEmpty()) webSocket.send(sendRequest(message))
-        }
+        for (message in state.value.toSend) webSocket.send(sendRequest(message))
     }
 
     private fun received(webSocket: WebSocket, text: String) {

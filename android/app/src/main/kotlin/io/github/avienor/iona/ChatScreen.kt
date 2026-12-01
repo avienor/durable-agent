@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
@@ -34,6 +35,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,9 +83,14 @@ fun ChatScreen(screen: Screen, onSend: (String) -> Unit, onAbort: () -> Unit, mo
                 title = {
                     Column {
                         Text("Iona", fontFamily = FontFamily.Serif, color = MaterialTheme.colorScheme.primary)
-                        if (screen.link == Link.Offline) {
+                        val status = when {
+                            screen.link == Link.Offline -> "Not connected"
+                            screen.refusal.isNotEmpty() -> "Could not stop: ${screen.refusal}"
+                            else -> null
+                        }
+                        if (status != null) {
                             Text(
-                                "Not connected",
+                                status,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -105,8 +112,10 @@ fun ChatScreen(screen: Screen, onSend: (String) -> Unit, onAbort: () -> Unit, mo
             } else {
                 Conversation(screen, Modifier.weight(1f))
             }
+            // Offline the app sends no stop: one sent as the next connection
+            // opens could stop a run the owner started since.
             Composer(
-                going = screen.runs.lastOrNull()?.stop == StopReason.Going,
+                going = screen.link == Link.Online && screen.runs.lastOrNull()?.stop == StopReason.Going,
                 onSend = onSend,
                 onAbort = onAbort,
             )
@@ -132,10 +141,10 @@ private fun Conversation(screen: Screen, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(screen.outbox.asReversed(), key = { "input-${it.key}" }) { message ->
-            if (message.failure.isEmpty()) {
-                Bubble(message.text, caption = "Sending…")
-            } else {
-                Bubble(message.text, caption = "Not sent: ${message.failure}", failed = true)
+            when {
+                message.failure.isNotEmpty() -> Bubble(message.text, caption = "Not sent: ${message.failure}", failed = true)
+                message.stored -> Bubble(message.text)
+                else -> Bubble(message.text, caption = "Sending…")
             }
         }
         for (run in screen.runs.asReversed()) {
@@ -150,7 +159,7 @@ private fun Conversation(screen: Screen, modifier: Modifier) {
                     Note("Thinking…", MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(run.rows.asReversed(), key = { it.key(run.ordinal) }) { row ->
+            itemsIndexed(run.rows.asReversed(), key = { i, row -> row.key(run.ordinal, run.rows.size - 1 - i) }) { _, row ->
                 when (row) {
                     is Row.Input -> when (row.state) {
                         InputState.Joined -> Bubble(row.text)
@@ -173,8 +182,9 @@ private fun Run.thinking(): Boolean = when (val last = rows.lastOrNull { it !is 
     is Row.Call -> false
 }
 
-private fun Row.key(run: Int): String = when (this) {
-    is Row.Input -> "input-$key"
+// An input with no key came from another frontend; its place in the run names it.
+private fun Row.key(run: Int, index: Int): String = when (this) {
+    is Row.Input -> if (key.isEmpty()) "row-$run-$index" else "input-$key"
     is Row.Answer -> "answer-$run-$turn"
     is Row.Call -> "call-$id"
 }
@@ -253,35 +263,44 @@ private fun Note(text: String, color: Color) {
 @Composable
 private fun Composer(going: Boolean, onSend: (String) -> Unit, onAbort: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(12.dp),
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        shadowElevation = 2.dp,
-    ) {
-        Row(Modifier.padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextField(
-                value = text,
-                onValueChange = { text = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Ask Iona") },
-                maxLines = 6,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                ),
+    val fits = remember(text) { fitsInRequest(text.trim()) }
+    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+        if (!fits) {
+            Text(
+                "Too long to send",
+                modifier = Modifier.padding(start = 16.dp, bottom = 6.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
             )
-            when {
-                text.isNotBlank() -> RoundButton(R.drawable.ic_send, "Send", MaterialTheme.colorScheme.primary) {
-                    onSend(text.trim())
-                    text = ""
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shadowElevation = 2.dp,
+        ) {
+            Row(Modifier.padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Ask Iona") },
+                    maxLines = 6,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
+                )
+                when {
+                    text.isNotBlank() -> RoundButton(R.drawable.ic_send, "Send", MaterialTheme.colorScheme.primary, enabled = fits) {
+                        onSend(text.trim())
+                        text = ""
+                    }
+                    going -> RoundButton(R.drawable.ic_stop, "Stop", MaterialTheme.colorScheme.primary, onClick = onAbort)
+                    else -> RoundButton(R.drawable.ic_send, "Send", MaterialTheme.colorScheme.primary, enabled = false) {}
                 }
-                going -> RoundButton(R.drawable.ic_stop, "Stop", MaterialTheme.colorScheme.primary, onClick = onAbort)
-                else -> RoundButton(R.drawable.ic_send, "Send", MaterialTheme.colorScheme.primary, enabled = false) {}
             }
         }
     }

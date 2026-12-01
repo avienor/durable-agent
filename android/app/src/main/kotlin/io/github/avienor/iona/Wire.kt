@@ -1,6 +1,13 @@
 package io.github.avienor.iona
 
+import java.time.Instant
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -48,3 +55,27 @@ fun sendRequest(message: Outgoing): String = wire.encodeToString(
 )
 
 fun abortRequest(id: String): String = wire.encodeToString(Request.serializer(), Request(id, "abort"))
+
+/**
+ * The most bytes Iona reads in one request, as requestLimit in
+ * internal/appserver/serve.go. Iona closes the connection on a longer one.
+ */
+const val REQUEST_LIMIT = 1 shl 20
+
+/** Whether a message with [text] goes in one request Iona reads, with the longest key and time a message gets. */
+fun fitsInRequest(text: String): Boolean =
+    sendRequest(Outgoing(key = "00000000-0000-0000-0000-000000000000", text = text, sent = Instant.MAX))
+        .encodeToByteArray().size <= REQUEST_LIMIT
+
+// The outbox file keeps the messages Iona has not shown yet across a
+// process the system ended.
+
+fun outboxText(outbox: List<Outgoing>): String = wire.encodeToString(ListSerializer(Outgoing.serializer()), outbox)
+
+fun outboxFrom(text: String): List<Outgoing> = wire.decodeFromString(ListSerializer(Outgoing.serializer()), text)
+
+object InstantText : KSerializer<Instant> {
+    override val descriptor = PrimitiveSerialDescriptor("Instant", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: Instant) = encoder.encodeString(value.toString())
+    override fun deserialize(decoder: Decoder): Instant = Instant.parse(decoder.decodeString())
+}

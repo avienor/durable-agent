@@ -28,6 +28,10 @@ const (
 	// unreadable is the reason a connection is closed when the hub cannot
 	// read the view to send it.
 	unreadable = "Iona could not read the conversation"
+	// requestLimit is the most bytes the app may send in one request; the
+	// connection closes on a longer one. The app checks its messages
+	// against the same number, REQUEST_LIMIT in Wire.kt.
+	requestLimit = 1 << 20
 )
 
 // Serve serves conversation c, which h holds, to the app over WebSocket
@@ -240,6 +244,7 @@ func (b *hub) serveConn(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		return // Accept has answered the request
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(requestLimit)
 	cl := &client{conn: conn, out: make(chan []byte, queued), marks: map[place]int{}}
 	select {
 	case b.join <- cl:
