@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"reflect"
-	"sync/atomic"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -422,17 +424,28 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 	}
 }
 
-func pauseNow(h *Harness, n int32) (paused <-chan struct{}, release chan<- struct{}) {
+// pauseIn holds the first clock read made directly by the named Harness
+// method until release is called.
+func pauseIn(t *testing.T, h *Harness, method string) (paused, release func()) {
 	p, r := make(chan struct{}), make(chan struct{})
-	var calls atomic.Int32
+	var once sync.Once
+	now := h.now
 	h.now = func() time.Time {
-		if calls.Add(1) == n {
-			close(p)
-			<-r
+		pc, _, _, _ := runtime.Caller(1)
+		if strings.HasSuffix(runtime.FuncForPC(pc).Name(), ".(*Harness)."+method) {
+			once.Do(func() { close(p); <-r })
 		}
-		return time.Now()
+		return now()
 	}
-	return p, r
+	paused = func() {
+		t.Helper()
+		select {
+		case <-p:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the harness never read the clock in %s", method)
+		}
+	}
+	return paused, func() { close(r) }
 }
 
 func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
@@ -441,7 +454,7 @@ func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Never sent.")}},
 	}}
 	h := open(t, m)
-	paused, release := pauseNow(h, 5)
+	paused, release := pauseIn(t, h, "abortOpenRun")
 	c := openConv(t, h, "First.")
 	send(t, c, "Steer.")
 	for {
@@ -451,11 +464,11 @@ func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
 	}
 	aborted := make(chan error, 1)
 	go func() { aborted <- c.Abort() }()
-	<-paused
+	paused()
 	if ev := end(takeRun(t, c, nil)); ev != (RunAnswered{}) {
 		t.Fatalf("first run ended with %+v, want answered", ev)
 	}
-	close(release)
+	release()
 	if err := <-aborted; err != nil {
 		t.Fatal(err)
 	}
@@ -471,12 +484,12 @@ func TestSteerJustBeforeAnswerCommitsIsQueued(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Madrid")}},
 	}}
 	h := open(t, m)
-	paused, release := pauseNow(h, 4)
+	paused, release := pauseIn(t, h, "endAttempt")
 	c := openConv(t, h, "Capital of France?")
 	evs := []Event{<-c.Events(), <-c.Events(), <-c.Events()}
-	<-paused
+	paused()
 	send(t, c, "And Spain?")
-	close(release)
+	release()
 	evs = append(evs, takeRun(t, c, nil)...)
 	checkEvents(t, append(evs, takeRun(t, c, nil)...), []Event{
 		InputJoined{InputID{1}},
