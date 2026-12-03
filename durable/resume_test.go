@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // A run a crash cut off goes on when its conversation is opened. The

@@ -3,7 +3,7 @@ package durable
 import (
 	"errors"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // Event is what a run reports to the frontend that has its conversation

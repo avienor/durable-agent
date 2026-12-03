@@ -1,4 +1,4 @@
-package model
+package chatgpt
 
 import (
 	"bytes"
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/avienor/iona/model"
 	"io"
 	"net/http"
 	"slices"
@@ -17,48 +18,10 @@ import (
 // backend-api endpoints.
 const baseURL = "https://api.openai.com/v1"
 
-// Request is what one turn sends. The client always sets store:false and
-// stream:true and sends the whole history; neither is an option.
-type Request struct {
-	Model        string
-	Instructions string
-	Messages     []HistoryMessage // the whole history, read-only during Turn
-	Tools        []ToolSpec
-
-	// Now is when the request is built. It goes after the last message when
-	// that is a user message. Zero sends no time.
-	Now time.Time
-}
-
-// ToolSpec declares a tool to the model. Parameters is a JSON schema for
-// the arguments in strict form: every property required, none added, and
-// an optional one typed as nullable.
-type ToolSpec struct {
-	Name        string
-	Description string
-	Parameters  json.RawMessage
-}
-
-// TextDelta is text that arrived for the assistant message: Part is its
-// index in the returned Message.Content.
-type TextDelta struct {
-	Part int
-	Text string
-}
-
-// ErrUsageLimit matches an *Error that means the user's plan usage ran out.
-var ErrUsageLimit = errors.New("ChatGPT plan usage limit reached")
-
 // UsageURL is where the user sees their ChatGPT plan usage.
 const UsageURL = "https://chatgpt.com/settings/usage"
 
 const codeUsageLimit = "subscription_sharing_usage_limit_exceeded"
-
-// ErrBrokenStream matches a stream that broke, ended early, went silent or
-// could not be parsed before the response ended. The server said nothing
-// about why, so asking again may work. It never matches an error the server
-// reported or one onText returned.
-var ErrBrokenStream = errors.New("broken stream")
 
 // streamIdle is how long Turn waits for the server to send anything, from
 // the request on, before it calls the stream broken. A reasoning model may
@@ -97,8 +60,18 @@ func (e *Error) Error() string {
 	return b.String()
 }
 
+// Is matches model.ErrUsageLimit when the plan's usage ran out, and
+// model.ErrBusy when the server failed or asked to slow down for another
+// reason.
 func (e *Error) Is(target error) bool {
-	return target == ErrUsageLimit && e.Code == codeUsageLimit
+	usage := e.Code == codeUsageLimit
+	switch target {
+	case model.ErrUsageLimit:
+		return usage
+	case model.ErrBusy:
+		return e.HTTPStatus >= 500 || e.HTTPStatus == http.StatusTooManyRequests && !usage
+	}
+	return false
 }
 
 // Client calls the Responses API with the user's plan usage.
@@ -110,7 +83,7 @@ type Client struct {
 }
 
 // New returns a client that asks accessToken for a bearer token before each
-// request. Pass auth.Store.AccessToken: model does not import auth.
+// request. Pass auth.Store.AccessToken: chatgpt does not import auth.
 func New(accessToken func(context.Context) (string, error)) *Client {
 	return newClient(accessToken, baseURL)
 }
@@ -158,7 +131,7 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 // Stop. Once the stream has ended, a later cancellation does not change the
 // result. A stream the server leaves silent for too long is broken. Turn
 // never retries.
-func (c *Client) Turn(ctx context.Context, req Request, onText func(TextDelta) error) (Message, error) {
+func (c *Client) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
 	a := answer{model: req.Model}
 	sctx, stall := context.WithCancelCause(ctx)
 	defer stall(nil)
@@ -180,15 +153,15 @@ func (c *Client) Turn(ctx context.Context, req Request, onText func(TextDelta) e
 
 	switch {
 	case err == nil:
-		return a.message(Stop), nil
+		return a.message(model.Stop), nil
 	case ctx.Err() != nil:
 		// However the failure showed itself (a refused token lock, a read
 		// error on a closed body), the cause was the cancel.
-		return a.message(StopAborted), fmt.Errorf("answer aborted: %w", ctx.Err())
+		return a.message(model.StopAborted), fmt.Errorf("answer aborted: %w", ctx.Err())
 	case errors.Is(context.Cause(sctx), errSilent):
-		return a.message(StopError), fmt.Errorf("%w: %w for %s", ErrBrokenStream, errSilent, c.idle)
+		return a.message(model.StopError), fmt.Errorf("%w: %w for %s", model.ErrBrokenStream, errSilent, c.idle)
 	default:
-		return a.message(StopError), err
+		return a.message(model.StopError), err
 	}
 }
 

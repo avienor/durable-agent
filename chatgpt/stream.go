@@ -1,4 +1,4 @@
-package model
+package chatgpt
 
 import (
 	"bufio"
@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/avienor/iona/model"
 	"io"
 	"iter"
 	"net/http"
@@ -76,17 +77,17 @@ type outPart struct {
 	index  int // in the message's Content
 	text   strings.Builder
 	opaque string
-	call   *ToolCall // set for a tool call, which has no text
+	call   *model.ToolCall // set for a tool call, which has no text
 }
 
-func (a *answer) message(reason StopReason) Message {
-	m := Message{Role: RoleAssistant, StopReason: reason, Model: a.model}
+func (a *answer) message(reason model.StopReason) model.Message {
+	m := model.Message{Role: model.RoleAssistant, StopReason: reason, Model: a.model}
 	for _, p := range a.parts {
 		if p.call != nil {
 			m.Content = append(m.Content, *p.call)
 			continue
 		}
-		m.Content = append(m.Content, Text{Text: p.text.String(), Opaque: p.opaque})
+		m.Content = append(m.Content, model.Text{Text: p.text.String(), Opaque: p.opaque})
 	}
 	return m
 }
@@ -112,7 +113,7 @@ func (a *answer) part(output int) *outPart {
 // add appends text to the part and then hands it to onText: the message
 // already holds a delta when onText sees it, so a failing onText loses
 // nothing that it was shown.
-func (a *answer) add(p *outPart, text string, onText func(TextDelta) error) error {
+func (a *answer) add(p *outPart, text string, onText func(model.TextDelta) error) error {
 	if text == "" {
 		return nil
 	}
@@ -120,7 +121,7 @@ func (a *answer) add(p *outPart, text string, onText func(TextDelta) error) erro
 	if onText == nil {
 		return nil
 	}
-	if err := onText(TextDelta{Part: p.index, Text: text}); err != nil {
+	if err := onText(model.TextDelta{Part: p.index, Text: text}); err != nil {
 		return fmt.Errorf("deliver text: %w", err)
 	}
 	return nil
@@ -128,11 +129,11 @@ func (a *answer) add(p *outPart, text string, onText func(TextDelta) error) erro
 
 // read applies the stream's events until the response ends. It returns nil
 // only after response.completed.
-func (a *answer) read(ctx context.Context, resp *http.Response, onText func(TextDelta) error) error {
+func (a *answer) read(ctx context.Context, resp *http.Response, onText func(model.TextDelta) error) error {
 	requestID := requestID(resp.Header)
 	for data, err := range events(resp.Body) {
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrBrokenStream, err)
+			return fmt.Errorf("%w: %w", model.ErrBrokenStream, err)
 		}
 		// Stop at once on cancel: the body may hold more buffered events,
 		// and onText must not see any of them.
@@ -141,19 +142,19 @@ func (a *answer) read(ctx context.Context, resp *http.Response, onText func(Text
 		}
 		var ev event
 		if err := json.Unmarshal(data, &ev); err != nil {
-			return fmt.Errorf("%w: decode stream event: %w", ErrBrokenStream, err)
+			return fmt.Errorf("%w: decode stream event: %w", model.ErrBrokenStream, err)
 		}
 		done, err := a.apply(ev, requestID, onText)
 		if done || err != nil {
 			return err
 		}
 	}
-	return fmt.Errorf("%w: it ended before the answer was complete (request ID %s): %w", ErrBrokenStream, requestID, io.ErrUnexpectedEOF)
+	return fmt.Errorf("%w: it ended before the answer was complete (request ID %s): %w", model.ErrBrokenStream, requestID, io.ErrUnexpectedEOF)
 }
 
 // apply handles one event. done reports that the response has ended; err is
 // nil only when it completed.
-func (a *answer) apply(ev event, requestID string, onText func(TextDelta) error) (done bool, err error) {
+func (a *answer) apply(ev event, requestID string, onText func(model.TextDelta) error) (done bool, err error) {
 	switch ev.Type {
 	case "response.output_item.added":
 		if ev.Item != nil && ev.Item.Type == "message" {
@@ -170,7 +171,7 @@ func (a *answer) apply(ev event, requestID string, onText func(TextDelta) error)
 			// Only a whole call becomes a part: its arguments are useless
 			// until they are complete.
 			it := ev.Item
-			a.part(ev.OutputIndex).call = &ToolCall{
+			a.part(ev.OutputIndex).call = &model.ToolCall{
 				ID: it.CallID, Name: it.Name, Arguments: it.Arguments, Opaque: encodeOpaque(it.ID, ""),
 			}
 		}
@@ -200,7 +201,7 @@ func (a *answer) apply(ev event, requestID string, onText func(TextDelta) error)
 // the ID and phase OpenAI needs when the text is sent back. Text the deltas
 // missed still reaches onText. Text that contradicts the deltas is an
 // error, since onText (and in M3, storage) has already seen the deltas.
-func (a *answer) finish(p *outPart, item outputItem, onText func(TextDelta) error) error {
+func (a *answer) finish(p *outPart, item outputItem, onText func(model.TextDelta) error) error {
 	p.opaque = encodeOpaque(item.ID, item.Phase)
 	full, have := item.text(), p.text.String()
 	if !strings.HasPrefix(full, have) {

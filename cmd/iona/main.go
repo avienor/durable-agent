@@ -17,11 +17,12 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/avienor/iona/chatgpt"
+	"github.com/avienor/iona/durable"
 	"github.com/avienor/iona/internal/auth"
-	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/home"
-	"github.com/avienor/iona/internal/model"
-	"github.com/avienor/iona/internal/tool"
+	"github.com/avienor/iona/model"
+	"github.com/avienor/iona/tool"
 )
 
 const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
@@ -413,7 +414,7 @@ func runErr(ev durable.Event) error {
 	case durable.RunFailed:
 		err := errors.New(ev.Failure)
 		if ev.Kind == durable.FailureUsageLimit {
-			return fmt.Errorf("%w\nSee your usage at %s", err, model.UsageURL)
+			return fmt.Errorf("%w\nSee your usage at %s", err, chatgpt.UsageURL)
 		}
 		return err
 	}
@@ -626,17 +627,17 @@ func harness() (*durable.Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	return durable.Open(dir, model.New(auth.NewStore(dir).AccessToken), durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd})
+	return durable.Open(dir, chatgpt.New(auth.NewStore(dir).AccessToken), durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd})
 }
 
 // client returns a model client that signs its requests with the stored
 // tokens, refreshing them when needed.
-func client() (*model.Client, error) {
+func client() (*chatgpt.Client, error) {
 	dir, err := home.Dir()
 	if err != nil {
 		return nil, err
 	}
-	return model.New(auth.NewStore(dir).AccessToken), nil
+	return chatgpt.New(auth.NewStore(dir).AccessToken), nil
 }
 
 // openBrowser prints url, then tries to open it in the default browser.

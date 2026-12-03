@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // Replay says whether a call cut off by a crash may run again with the same

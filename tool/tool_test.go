@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 func lines(n int) string {

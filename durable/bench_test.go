@@ -3,7 +3,7 @@ package durable
 import (
 	"testing"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // BenchmarkDeltaCommit measures one delta's commit, the cost every piece of

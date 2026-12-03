@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
-	"github.com/avienor/iona/internal/tool"
+	"github.com/avienor/iona/model"
+	"github.com/avienor/iona/tool"
 )
 
 func gate(release <-chan struct{}) tool.Tool {

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // Open creates Iona's directory on first use: nothing else may have made it.

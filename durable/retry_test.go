@@ -2,16 +2,16 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
-	"github.com/avienor/iona/internal/tool"
+	"github.com/avienor/iona/model"
+	"github.com/avienor/iona/tool"
 )
 
 // A turn that fails with retryable errors is asked again after each backoff,
@@ -19,7 +19,7 @@ import (
 func TestRetries(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
-		{reason: model.StopError, err: &model.Error{HTTPStatus: http.StatusServiceUnavailable}},
+		{reason: model.StopError, err: fmt.Errorf("%w: HTTP 503", model.ErrBusy)},
 		{deltas: []model.TextDelta{text(0, "Paris")}},
 		{deltas: []model.TextDelta{text(0, "Berlin")}},
 	}}
@@ -67,11 +67,9 @@ func TestRetriesOnlyWhatMayPass(t *testing.T) {
 		kind  FailureKind
 	}{
 		{name: "broken stream", reply: fakeReply{reason: model.StopError, err: errBroken}, retry: true},
-		{name: "HTTP 500", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 500}}, retry: true},
-		{name: "HTTP 429", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 429, Code: "rate_limit_exceeded"}}, retry: true},
-		{name: "plan usage ran out", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 429, Code: "subscription_sharing_usage_limit_exceeded"}}, kind: FailureUsageLimit},
-		{name: "HTTP 400", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 400}}},
-		{name: "response.failed", reply: fakeReply{reason: model.StopError, err: &model.Error{HTTPStatus: 200, Code: "server_error"}}},
+		{name: "server busy", reply: fakeReply{reason: model.StopError, err: fmt.Errorf("%w: HTTP 503", model.ErrBusy)}, retry: true},
+		{name: "usage ran out", reply: fakeReply{reason: model.StopError, err: fmt.Errorf("%w: HTTP 429", model.ErrUsageLimit)}, kind: FailureUsageLimit},
+		{name: "other failure", reply: fakeReply{reason: model.StopError, err: errors.New("model request failed with HTTP 400")}},
 		{name: "aborted", reply: fakeReply{reason: model.StopAborted, err: context.Canceled}},
 	}
 	for _, tt := range tests {

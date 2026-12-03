@@ -10,8 +10,9 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/avienor/iona/internal/durable"
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/chatgpt"
+	"github.com/avienor/iona/durable"
+	"github.com/avienor/iona/model"
 )
 
 // scripted answers each Turn with the next of replies: an answer, or for an
@@ -120,8 +121,8 @@ func TestAskSaysQuestionWasNotSent(t *testing.T) {
 	h, c := cutOff(t, nil, fmt.Errorf("%w", model.ErrUsageLimit))
 	err := askIn(t.Context(), h, c, "question")
 	if err == nil || !strings.Contains(err.Error(), "question not sent") ||
-		!strings.Contains(err.Error(), model.ErrUsageLimit.Error()) || !strings.Contains(err.Error(), model.UsageURL) {
-		t.Errorf("askIn = %v, want that the question was not sent, the usage limit and %s", err, model.UsageURL)
+		!strings.Contains(err.Error(), model.ErrUsageLimit.Error()) || !strings.Contains(err.Error(), chatgpt.UsageURL) {
+		t.Errorf("askIn = %v, want that the question was not sent, the usage limit and %s", err, chatgpt.UsageURL)
 	}
 	got, _ := firstInputs(t, h, c.ID())
 	if want := []string{"first", "waits"}; !slices.Equal(got, want) {

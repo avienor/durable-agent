@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/avienor/iona/internal/tool"
+	"github.com/avienor/iona/tool"
 )
 
 // outputEvery is how often a running call's output is committed: pi's

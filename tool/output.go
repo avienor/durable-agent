@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // The most of a call's output that is stored and that the model reads.

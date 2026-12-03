@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
-	"github.com/avienor/iona/internal/tool"
+	"github.com/avienor/iona/model"
+	"github.com/avienor/iona/tool"
 )
 
 // This file reads and writes runs. Each function that changes state is one

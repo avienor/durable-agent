@@ -1,10 +1,11 @@
-package model
+package chatgpt
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/avienor/iona/model"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -82,16 +83,16 @@ func reply(status int, body string) http.HandlerFunc {
 	}
 }
 
-func ask(question string) Request {
-	return Request{
+func ask(question string) model.Request {
+	return model.Request{
 		Model:        "gpt-test",
 		Instructions: "Answer briefly.",
-		Messages:     []HistoryMessage{UserText(question)},
+		Messages:     []model.HistoryMessage{model.UserText(question)},
 	}
 }
 
-func collect(deltas *[]TextDelta) func(TextDelta) error {
-	return func(d TextDelta) error {
+func collect(deltas *[]model.TextDelta) func(model.TextDelta) error {
+	return func(d model.TextDelta) error {
 		*deltas = append(*deltas, d)
 		return nil
 	}
@@ -100,7 +101,7 @@ func collect(deltas *[]TextDelta) func(TextDelta) error {
 func TestTurnStreamsAnAnswer(t *testing.T) {
 	c, f := newFake(t, stream(t, "completed.sse"))
 
-	var deltas []TextDelta
+	var deltas []model.TextDelta
 	msg, err := c.Turn(t.Context(), ask("Capital of France?"), collect(&deltas))
 	if err != nil {
 		t.Fatal(err)
@@ -108,11 +109,11 @@ func TestTurnStreamsAnAnswer(t *testing.T) {
 
 	// The message is the second output item, after a reasoning item, but it
 	// is the first part of Iona's message.
-	want := []TextDelta{{Part: 0, Text: "Par"}, {Part: 0, Text: "is."}}
+	want := []model.TextDelta{{Part: 0, Text: "Par"}, {Part: 0, Text: "is."}}
 	if !slices.Equal(deltas, want) {
 		t.Errorf("deltas = %v, want %v", deltas, want)
 	}
-	if msg.Role != RoleAssistant || msg.StopReason != Stop || msg.Model != "gpt-test" || msg.Text() != "Paris." {
+	if msg.Role != model.RoleAssistant || msg.StopReason != model.Stop || msg.Model != "gpt-test" || msg.Text() != "Paris." {
 		t.Errorf("message = %+v, want a stopped assistant message %q from gpt-test", msg, "Paris.")
 	}
 
@@ -153,7 +154,7 @@ func TestTurnSendsAnswersBackAsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := first
-	second.Messages = append(slices.Clone(first.Messages), answer, UserText("And of Italy?"))
+	second.Messages = append(slices.Clone(first.Messages), answer, model.UserText("And of Italy?"))
 	if _, err := c.Turn(t.Context(), second, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +172,10 @@ func TestTurnSendsAnswersBackAsHistory(t *testing.T) {
 func TestTurnSendsWhenTheUserWrote(t *testing.T) {
 	c, f := newFake(t, stream(t, "completed.sse"))
 
-	msg := UserText("Good morning.")
+	msg := model.UserText("Good morning.")
 	msg.Sent = time.Date(2026, 11, 26, 9, 5, 0, 0, time.FixedZone("", 3*60*60))
 	req := ask("")
-	req.Messages = []HistoryMessage{msg}
+	req.Messages = []model.HistoryMessage{msg}
 	if _, err := c.Turn(t.Context(), req, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +202,7 @@ func TestTurnSendsTheTimeNow(t *testing.T) {
 	}
 	req.Messages = append(slices.Clone(req.Messages), answer)
 	for _, call := range answer.ToolCalls() {
-		req.Messages = append(req.Messages, ToolResultMessage{CallID: call.ID, Name: call.Name, Text: "a.go"})
+		req.Messages = append(req.Messages, model.ToolResultMessage{CallID: call.ID, Name: call.Name, Text: "a.go"})
 	}
 	if _, err := c.Turn(t.Context(), req, nil); err != nil {
 		t.Fatal(err)
@@ -219,7 +220,7 @@ func TestTurnSendsTheTimeNow(t *testing.T) {
 	}
 }
 
-var readSpec = ToolSpec{
+var readSpec = model.ToolSpec{
 	Name:        "read",
 	Description: "Read a file.",
 	Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
@@ -231,16 +232,16 @@ func TestTurnReturnsToolCalls(t *testing.T) {
 	c, f := newFake(t, stream(t, "tool-calls.sse"))
 
 	req := ask("Read go.mod and GLOSSARY.md.")
-	req.Tools = []ToolSpec{readSpec}
+	req.Tools = []model.ToolSpec{readSpec}
 	msg, err := c.Turn(t.Context(), req, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	want := []Part{
-		Text{Text: "Reading both.", Opaque: `{"v":1,"id":"msg_1","phase":"commentary"}`},
-		ToolCall{ID: "call_1", Name: "read", Arguments: `{"path": "go.mod"}`, Opaque: `{"v":1,"id":"fc_1"}`},
-		ToolCall{ID: "call_2", Name: "read", Arguments: `{"path": "GLOSSARY.md"}`, Opaque: `{"v":1,"id":"fc_2"}`},
+	want := []model.Part{
+		model.Text{Text: "Reading both.", Opaque: `{"v":1,"id":"msg_1","phase":"commentary"}`},
+		model.ToolCall{ID: "call_1", Name: "read", Arguments: `{"path": "go.mod"}`, Opaque: `{"v":1,"id":"fc_1"}`},
+		model.ToolCall{ID: "call_2", Name: "read", Arguments: `{"path": "GLOSSARY.md"}`, Opaque: `{"v":1,"id":"fc_2"}`},
 	}
 	if !slices.Equal(msg.Content, want) {
 		t.Errorf("content = %#v\nwant %#v", msg.Content, want)
@@ -260,15 +261,15 @@ func TestTurnSendsToolCallsAndResultsBack(t *testing.T) {
 	c, f := newFake(t, stream(t, "tool-calls.sse"))
 
 	first := ask("Read go.mod and GLOSSARY.md.")
-	first.Tools = []ToolSpec{readSpec}
+	first.Tools = []model.ToolSpec{readSpec}
 	answer, err := c.Turn(t.Context(), first, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	second := first
 	second.Messages = append(slices.Clone(first.Messages), answer,
-		ToolResultMessage{CallID: "call_1", Name: "read", Text: "module x"},
-		ToolResultMessage{CallID: "call_2", Name: "read", Text: "error: no such file", IsError: true},
+		model.ToolResultMessage{CallID: "call_1", Name: "read", Text: "module x"},
+		model.ToolResultMessage{CallID: "call_2", Name: "read", Text: "error: no such file", IsError: true},
 	)
 	if _, err := c.Turn(t.Context(), second, nil); err != nil {
 		t.Fatal(err)
@@ -301,18 +302,18 @@ func TestTurnKeepsPartialAnswer(t *testing.T) {
 		t.Run(tt.fixture, func(t *testing.T) {
 			c, _ := newFake(t, stream(t, tt.fixture))
 
-			var deltas []TextDelta
+			var deltas []model.TextDelta
 			msg, err := c.Turn(t.Context(), ask("Capital of France?"), collect(&deltas))
 			if err == nil {
 				t.Fatal("Turn succeeded, want an error")
 			}
-			if msg.Role != RoleAssistant || msg.StopReason != StopError || msg.Text() != "Par" {
+			if msg.Role != model.RoleAssistant || msg.StopReason != model.StopError || msg.Text() != "Par" {
 				t.Errorf("message = %+v, want an assistant message stopped by an error holding %q", msg, "Par")
 			}
 			if len(deltas) != 1 {
 				t.Errorf("onText got %v, want the one delta that arrived", deltas)
 			}
-			if errors.Is(err, ErrBrokenStream) != tt.broken {
+			if errors.Is(err, model.ErrBrokenStream) != tt.broken {
 				t.Errorf("errors.Is(err, ErrBrokenStream) = %v, want %v (err = %v)", !tt.broken, tt.broken, err)
 			}
 
@@ -334,13 +335,14 @@ func TestTurnUsageLimitMidStream(t *testing.T) {
 	c, _ := newFake(t, stream(t, "failed.sse"))
 
 	_, err := c.Turn(t.Context(), ask("Capital of France?"), nil)
-	if !errors.Is(err, ErrUsageLimit) {
+	if !errors.Is(err, model.ErrUsageLimit) {
 		t.Errorf("err = %v, want it to match ErrUsageLimit", err)
 	}
 }
 
 // A request the server refuses before streaming comes back as an *Error with
-// everything the server said about it, and an empty assistant message.
+// everything the server said about it, and an empty assistant message. It
+// matches the model error that tells the harness whether to ask again.
 func TestTurnRefused(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -348,6 +350,7 @@ func TestTurnRefused(t *testing.T) {
 		body       string
 		want       Error
 		usageLimit bool
+		busy       bool
 	}{
 		{
 			name:   "usage limit",
@@ -358,6 +361,26 @@ func TestTurnRefused(t *testing.T) {
 				Message: "Usage limit reached.", RequestID: testRequestID,
 			},
 			usageLimit: true,
+		},
+		{
+			name:   "server error",
+			status: http.StatusServiceUnavailable,
+			body:   `{"error": {"code": "server_error", "message": "Overloaded.", "param": null}}`,
+			want: Error{
+				HTTPStatus: http.StatusServiceUnavailable, Code: "server_error",
+				Message: "Overloaded.", RequestID: testRequestID,
+			},
+			busy: true,
+		},
+		{
+			name:   "rate limit",
+			status: http.StatusTooManyRequests,
+			body:   `{"error": {"code": "rate_limit_exceeded", "message": "Slow down.", "param": null}}`,
+			want: Error{
+				HTTPStatus: http.StatusTooManyRequests, Code: "rate_limit_exceeded",
+				Message: "Slow down.", RequestID: testRequestID,
+			},
+			busy: true,
 		},
 		{
 			name:   "unsupported capability",
@@ -381,7 +404,7 @@ func TestTurnRefused(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _ := newFake(t, reply(tt.status, tt.body))
 
-			var deltas []TextDelta
+			var deltas []model.TextDelta
 			msg, err := c.Turn(t.Context(), ask("Capital of France?"), collect(&deltas))
 			var apiErr *Error
 			if !errors.As(err, &apiErr) {
@@ -390,12 +413,13 @@ func TestTurnRefused(t *testing.T) {
 			if *apiErr != tt.want {
 				t.Errorf("err = %+v, want %+v", *apiErr, tt.want)
 			}
-			if errors.Is(err, ErrUsageLimit) != tt.usageLimit {
-				t.Errorf("errors.Is(err, ErrUsageLimit) = %v, want %v", !tt.usageLimit, tt.usageLimit)
+			if errors.Is(err, model.ErrUsageLimit) != tt.usageLimit || errors.Is(err, model.ErrBusy) != tt.busy {
+				t.Errorf("errors.Is(err, ErrUsageLimit) = %v, errors.Is(err, ErrBusy) = %v; want %v, %v",
+					errors.Is(err, model.ErrUsageLimit), errors.Is(err, model.ErrBusy), tt.usageLimit, tt.busy)
 			}
 			// Even a turn that got no answer says which model it asked, so
 			// M3 can store it as history.
-			if msg.Role != RoleAssistant || msg.StopReason != StopError || msg.Model != "gpt-test" || len(msg.Content) != 0 || len(deltas) != 0 {
+			if msg.Role != model.RoleAssistant || msg.StopReason != model.StopError || msg.Model != "gpt-test" || len(msg.Content) != 0 || len(deltas) != 0 {
 				t.Errorf("message = %+v after deltas %v, want an empty assistant message from gpt-test stopped by an error", msg, deltas)
 			}
 		})
@@ -418,14 +442,14 @@ func TestTurnAborted(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	msg, err := c.Turn(ctx, ask("Capital of France?"), func(TextDelta) error {
+	msg, err := c.Turn(ctx, ask("Capital of France?"), func(model.TextDelta) error {
 		cancel() // the user pressed Ctrl-C after the first delta
 		return nil
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
-	if msg.StopReason != StopAborted || msg.Text() != "Par" {
+	if msg.StopReason != model.StopAborted || msg.Text() != "Par" {
 		t.Errorf("message = %+v, want an aborted message holding %q", msg, "Par")
 	}
 }
@@ -437,8 +461,8 @@ func TestTurnAbortedWithAnswerBuffered(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	var deltas []TextDelta
-	msg, err := c.Turn(ctx, ask("Capital of France?"), func(d TextDelta) error {
+	var deltas []model.TextDelta
+	msg, err := c.Turn(ctx, ask("Capital of France?"), func(d model.TextDelta) error {
 		deltas = append(deltas, d)
 		cancel()
 		return nil
@@ -446,7 +470,7 @@ func TestTurnAbortedWithAnswerBuffered(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
-	if len(deltas) != 1 || msg.StopReason != StopAborted || msg.Text() != "Par" {
+	if len(deltas) != 1 || msg.StopReason != model.StopAborted || msg.Text() != "Par" {
 		t.Errorf("message = %+v after deltas %v, want an aborted message holding only %q", msg, deltas, "Par")
 	}
 }
@@ -480,10 +504,10 @@ func TestTurnGivesUpOnSilence(t *testing.T) {
 			c.idle = 50 * time.Millisecond
 
 			msg, err := c.Turn(t.Context(), ask("Capital of France?"), nil)
-			if !errors.Is(err, ErrBrokenStream) {
+			if !errors.Is(err, model.ErrBrokenStream) {
 				t.Errorf("err = %v, want it to match ErrBrokenStream", err)
 			}
-			if msg.StopReason != StopError || msg.Text() != tt.text {
+			if msg.StopReason != model.StopError || msg.Text() != tt.text {
 				t.Errorf("message = %+v, want a message stopped by an error holding %q", msg, tt.text)
 			}
 		})
@@ -516,7 +540,7 @@ func TestTurnWaitsOutASlowStream(t *testing.T) {
 	if took := time.Since(start); took <= idle {
 		t.Fatalf("the answer took %s, want longer than idle (%s) for the test to mean anything", took, idle)
 	}
-	if msg.StopReason != Stop || msg.Text() != "Paris." {
+	if msg.StopReason != model.Stop || msg.Text() != "Paris." {
 		t.Errorf("message = %+v, want the whole answer", msg)
 	}
 }
@@ -528,17 +552,17 @@ func TestTurnStopsWhenOnTextFails(t *testing.T) {
 	errFull := errors.New("disk full")
 
 	calls := 0
-	msg, err := c.Turn(t.Context(), ask("Capital of France?"), func(TextDelta) error {
+	msg, err := c.Turn(t.Context(), ask("Capital of France?"), func(model.TextDelta) error {
 		calls++
 		return errFull
 	})
-	if !errors.Is(err, errFull) || errors.Is(err, ErrBrokenStream) {
+	if !errors.Is(err, errFull) || errors.Is(err, model.ErrBrokenStream) {
 		t.Errorf("err = %v, want it to wrap onText's error and not be a broken stream", err)
 	}
 	if calls != 1 {
 		t.Errorf("onText called %d times, want 1", calls)
 	}
-	if msg.StopReason != StopError || msg.Text() != "Par" {
+	if msg.StopReason != model.StopError || msg.Text() != "Par" {
 		t.Errorf("message = %+v, want one stopped by an error holding %q", msg, "Par")
 	}
 }
@@ -552,7 +576,7 @@ func TestTurnWithoutToken(t *testing.T) {
 	if !errors.Is(err, errSignedOut) {
 		t.Errorf("err = %v, want the token error", err)
 	}
-	if msg.Role != RoleAssistant || msg.StopReason != StopError {
+	if msg.Role != model.RoleAssistant || msg.StopReason != model.StopError {
 		t.Errorf("message = %+v, want an assistant message stopped by an error", msg)
 	}
 	if n := len(f.requests()); n != 0 {
@@ -562,10 +586,10 @@ func TestTurnWithoutToken(t *testing.T) {
 
 // History that could not have come from Iona is refused before anything is
 // sent.
-func call(id string) ToolCall { return ToolCall{ID: id, Name: "read", Arguments: "{}"} }
+func call(id string) model.ToolCall { return model.ToolCall{ID: id, Name: "read", Arguments: "{}"} }
 
-func calling(calls ...ToolCall) Message {
-	m := Message{Role: RoleAssistant, StopReason: Stop, Model: "gpt-test"}
+func calling(calls ...model.ToolCall) model.Message {
+	m := model.Message{Role: model.RoleAssistant, StopReason: model.Stop, Model: "gpt-test"}
 	for _, c := range calls {
 		m.Content = append(m.Content, c)
 	}
@@ -573,30 +597,30 @@ func calling(calls ...ToolCall) Message {
 }
 
 func TestTurnRefusesBadHistory(t *testing.T) {
-	tests := map[string][]HistoryMessage{
+	tests := map[string][]model.HistoryMessage{
 		"no messages":                  nil,
-		"unknown role":                 {Message{Role: "system", Content: []Part{Text{Text: "Be terse."}}}},
-		"assistant without a stop":     {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, Model: "gpt-test"}},
-		"assistant without a model":    {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, StopReason: Stop}},
-		"user with a stop reason":      {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, StopReason: Stop}},
-		"user with a model":            {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi"}}, Model: "gpt-test"}},
-		"assistant with a sent time":   {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello"}}, StopReason: Stop, Model: "gpt-test", Sent: time.Unix(1, 0)}},
-		"nil part":                     {Message{Role: RoleUser, Content: []Part{nil}}},
-		"user text with opaque data":   {Message{Role: RoleUser, Content: []Part{Text{Text: "Hi", Opaque: `{"v":1,"id":"msg_1"}`}}}},
-		"assistant with broken opaque": {UserText("Hi"), Message{Role: RoleAssistant, Content: []Part{Text{Text: "Hello", Opaque: "{"}}, StopReason: Stop, Model: "gpt-test"}},
-		"user with a tool call":        {Message{Role: RoleUser, Content: []Part{call("c1")}}},
-		"tool call without an ID":      {UserText("Hi"), calling(ToolCall{Name: "read"})},
-		"tool call without a result":   {UserText("Hi"), calling(call("c1")), UserText("Go on")},
-		"history ends on a tool call":  {UserText("Hi"), calling(call("c1"))},
-		"result answering no call":     {UserText("Hi"), ToolResultMessage{CallID: "c1", Text: "x"}},
-		"results out of order":         {UserText("Hi"), calling(call("c1"), call("c2")), ToolResultMessage{CallID: "c2"}, ToolResultMessage{CallID: "c1"}},
-		"a result too many":            {UserText("Hi"), calling(call("c1")), ToolResultMessage{CallID: "c1"}, ToolResultMessage{CallID: "c1"}},
+		"unknown role":                 {model.Message{Role: "system", Content: []model.Part{model.Text{Text: "Be terse."}}}},
+		"assistant without a stop":     {model.UserText("Hi"), model.Message{Role: model.RoleAssistant, Content: []model.Part{model.Text{Text: "Hello"}}, Model: "gpt-test"}},
+		"assistant without a model":    {model.UserText("Hi"), model.Message{Role: model.RoleAssistant, Content: []model.Part{model.Text{Text: "Hello"}}, StopReason: model.Stop}},
+		"user with a stop reason":      {model.Message{Role: model.RoleUser, Content: []model.Part{model.Text{Text: "Hi"}}, StopReason: model.Stop}},
+		"user with a model":            {model.Message{Role: model.RoleUser, Content: []model.Part{model.Text{Text: "Hi"}}, Model: "gpt-test"}},
+		"assistant with a sent time":   {model.UserText("Hi"), model.Message{Role: model.RoleAssistant, Content: []model.Part{model.Text{Text: "Hello"}}, StopReason: model.Stop, Model: "gpt-test", Sent: time.Unix(1, 0)}},
+		"nil part":                     {model.Message{Role: model.RoleUser, Content: []model.Part{nil}}},
+		"user text with opaque data":   {model.Message{Role: model.RoleUser, Content: []model.Part{model.Text{Text: "Hi", Opaque: `{"v":1,"id":"msg_1"}`}}}},
+		"assistant with broken opaque": {model.UserText("Hi"), model.Message{Role: model.RoleAssistant, Content: []model.Part{model.Text{Text: "Hello", Opaque: "{"}}, StopReason: model.Stop, Model: "gpt-test"}},
+		"user with a tool call":        {model.Message{Role: model.RoleUser, Content: []model.Part{call("c1")}}},
+		"tool call without an ID":      {model.UserText("Hi"), calling(model.ToolCall{Name: "read"})},
+		"tool call without a result":   {model.UserText("Hi"), calling(call("c1")), model.UserText("Go on")},
+		"history ends on a tool call":  {model.UserText("Hi"), calling(call("c1"))},
+		"result answering no call":     {model.UserText("Hi"), model.ToolResultMessage{CallID: "c1", Text: "x"}},
+		"results out of order":         {model.UserText("Hi"), calling(call("c1"), call("c2")), model.ToolResultMessage{CallID: "c2"}, model.ToolResultMessage{CallID: "c1"}},
+		"a result too many":            {model.UserText("Hi"), calling(call("c1")), model.ToolResultMessage{CallID: "c1"}, model.ToolResultMessage{CallID: "c1"}},
 	}
 	for name, history := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, f := newFake(t, stream(t, "completed.sse"))
 
-			_, err := c.Turn(t.Context(), Request{Model: "gpt-test", Messages: history}, nil)
+			_, err := c.Turn(t.Context(), model.Request{Model: "gpt-test", Messages: history}, nil)
 			if err == nil {
 				t.Error("Turn succeeded, want an error")
 			}

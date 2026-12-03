@@ -3,10 +3,9 @@ package durable
 import (
 	"context"
 	"errors"
-	"net/http"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // backoff is how long the harness waits after failed attempt n before
@@ -25,26 +24,11 @@ func (h *Harness) retryAt(n int, msg model.Message, err error) (time.Time, bool)
 }
 
 // retryable reports whether asking again may succeed: a crash cut the
-// attempt off, the stream broke, the server failed, or it asked us to slow
-// down. Plan usage running out does not pass with a few seconds' wait, and
-// an error the server reported in a stream, such as response.failed, says
+// attempt off, the stream broke, or the server was busy. Usage running out
+// does not pass with a few seconds' wait, and any other failure says
 // nothing about passing at all.
 func retryable(err error) bool {
-	if errors.Is(err, errInterrupted) || errors.Is(err, model.ErrBrokenStream) {
-		return true
-	}
-	var e *model.Error
-	if !errors.As(err, &e) {
-		return false
-	}
-	switch {
-	case e.HTTPStatus >= 500:
-		return true
-	case e.HTTPStatus == http.StatusTooManyRequests:
-		return !errors.Is(err, model.ErrUsageLimit)
-	default:
-		return false
-	}
+	return errors.Is(err, errInterrupted) || errors.Is(err, model.ErrBrokenStream) || errors.Is(err, model.ErrBusy)
 }
 
 // sleep returns after d, early with woke when wake fires, or with ctx's

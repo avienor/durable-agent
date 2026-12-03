@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
-	"github.com/avienor/iona/internal/tool"
+	"github.com/avienor/iona/model"
+	"github.com/avienor/iona/tool"
 )
 
 var (
@@ -36,7 +36,11 @@ var (
 	errCallNotRun      = errors.New("not run: the answer that asked for it did not finish")
 )
 
-// Model is the part of model.Client the harness uses. Tests pass a fake.
+// Model asks a model for one turn: chatgpt.Client, or a client of your own.
+// Turn sends each piece of text to onText as it arrives, returns the
+// message with whatever arrived and a stop reason, and wraps a failure that
+// may pass in model.ErrBrokenStream or model.ErrBusy, so the harness asks
+// again. Tests pass a fake.
 type Model interface {
 	Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error)
 }

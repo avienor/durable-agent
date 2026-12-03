@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 func assistant(slug string, reason model.StopReason, parts ...model.Text) model.Message {
@@ -108,7 +108,7 @@ func TestOpenUnknownConversation(t *testing.T) {
 // An answer that did not finish still ends its run, and the next input
 // sends it back as it was cut off.
 func TestSendKeepsCutOffAnswer(t *testing.T) {
-	refused := &model.Error{HTTPStatus: 400, Code: "invalid_request"}
+	refused := errors.New("model request failed with HTTP 400: invalid_request")
 	tests := []struct {
 		name   string
 		reason model.StopReason

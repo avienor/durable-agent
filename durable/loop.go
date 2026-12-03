@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
-	"github.com/avienor/iona/internal/tool"
+	"github.com/avienor/iona/model"
+	"github.com/avienor/iona/tool"
 )
 
 // runState is an unfinished run as stored. The loop reads it again after

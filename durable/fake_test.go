@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/internal/model"
+	"github.com/avienor/iona/model"
 )
 
 // fakeModel answers each Turn with the next scripted reply, keeping
-// model.Client's contract: deltas go to onText, and the message comes back
+// a Model's contract: deltas go to onText, and the message comes back
 // with what onText was given and a stop reason.
 type fakeModel struct {
 	replies  []fakeReply

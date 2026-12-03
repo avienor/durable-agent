@@ -1,11 +1,9 @@
-// Package model talks to the model through the user's ChatGPT plan. It speaks
-// Iona's own message types; Responses API JSON never leaves the package
-// (ADR-0002).
+// Package model holds Iona's own message types, which the harness stores
+// and a model client speaks (ADR-0002), and the errors a client wraps its
+// failures in.
 package model
 
 import (
-	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -111,97 +109,4 @@ func (m Message) ToolCalls() []ToolCall {
 		}
 	}
 	return calls
-}
-
-// check reports why history could not have come from Iona, or nil. Turn
-// calls it before sending anything, so a bad history never spends plan usage.
-func check(history []HistoryMessage) error {
-	if len(history) == 0 {
-		return errors.New("no messages to send")
-	}
-	// waiting holds the calls of the last assistant message that have no
-	// result yet. Their results must come next, in order.
-	var waiting []ToolCall
-	for i, h := range history {
-		switch m := h.(type) {
-		case Message:
-			if len(waiting) > 0 {
-				return fmt.Errorf("message %d: tool call %s has no result", i, waiting[0].ID)
-			}
-			if err := checkMessage(m); err != nil {
-				return fmt.Errorf("message %d: %w", i, err)
-			}
-			waiting = m.ToolCalls()
-		case ToolResultMessage:
-			switch {
-			case len(waiting) == 0:
-				return fmt.Errorf("message %d: result for %s answers no waiting tool call", i, m.CallID)
-			case m.CallID != waiting[0].ID:
-				return fmt.Errorf("message %d: result for %s, but the next call waiting is %s", i, m.CallID, waiting[0].ID)
-			}
-			waiting = waiting[1:]
-		default:
-			return fmt.Errorf("message %d: unknown message %T", i, h)
-		}
-	}
-	if len(waiting) > 0 {
-		return fmt.Errorf("tool call %s has no result", waiting[0].ID)
-	}
-	return nil
-}
-
-func checkMessage(m Message) error {
-	switch m.Role {
-	case RoleUser:
-		if m.StopReason != "" || m.Model != "" {
-			return fmt.Errorf("user message has stop reason %q and model %q", m.StopReason, m.Model)
-		}
-		if len(m.Content) == 0 {
-			return errors.New("user message is empty")
-		}
-	case RoleAssistant:
-		switch m.StopReason {
-		case Stop, StopError, StopAborted:
-		default:
-			// An assistant message may be empty (aborted before any text
-			// came), but it always says how it ended.
-			return fmt.Errorf("assistant message has stop reason %q", m.StopReason)
-		}
-		if m.Model == "" {
-			return errors.New("assistant message does not say which model produced it")
-		}
-		if !m.Sent.IsZero() {
-			return errors.New("assistant message has a sent time")
-		}
-	default:
-		return fmt.Errorf("unknown role %q", m.Role)
-	}
-
-	for j, p := range m.Content {
-		switch p := p.(type) {
-		case Text:
-			if p.Opaque == "" {
-				continue
-			}
-			if m.Role == RoleUser {
-				return fmt.Errorf("part %d: user text has opaque data", j)
-			}
-			if _, err := parseOpaque(p.Opaque); err != nil {
-				return fmt.Errorf("part %d: %w", j, err)
-			}
-		case ToolCall:
-			if m.Role != RoleAssistant {
-				return fmt.Errorf("part %d: a %s message holds a tool call", j, m.Role)
-			}
-			if p.ID == "" || p.Name == "" {
-				return fmt.Errorf("part %d: tool call has ID %q and name %q", j, p.ID, p.Name)
-			}
-			if _, err := parseOpaque(p.Opaque); err != nil {
-				return fmt.Errorf("part %d: %w", j, err)
-			}
-		default:
-			return fmt.Errorf("part %d: unknown part %T", j, p)
-		}
-	}
-	return nil
 }
