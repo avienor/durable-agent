@@ -2,7 +2,7 @@
 
 The instructions tell the model who Iona is. They are a Markdown file built into the `iona` binary, and the harness sends them as the `instructions` field of every request. A conversation does not store them, so a new binary changes the instructions of every conversation from its next turn on.
 
-Codex stores the base instructions with each thread, and pi durable stores them in each conversation's agent document. Their conversations are many and short, so a stored text only lives as long as a task. The owner of Iona has one conversation that never resets ([ADR-0010](0010-the-owner-has-one-conversation-that-never-resets-on-its-own.md)). Stored instructions would stay in that conversation for good, and a fix to them would never reach it.
+Codex stores the base instructions with each thread, and pi durable stores them in each conversation's agent document. Their conversations are many and short, so a stored text only lives as long as a task. An Iona conversation goes on whenever `iona chat -c` continues it, however old it is. Stored instructions would stay in that conversation for good, and a fix to them would never reach it.
 
 ## Considered Options
 
