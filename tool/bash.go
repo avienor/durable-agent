@@ -17,8 +17,9 @@ var Bash = Tool{
 	Name: "bash",
 	Description: "Run a command with bash -c in the working directory. Standard output and error are merged, " +
 		"and you see the last 2000 lines or 50 KiB. A nonzero exit code makes the result an error. " +
-		"timeout is in seconds; null means 120. A command still running at its timeout is killed with its children. " +
-		"Processes it leaves running in the background are killed when it exits, and the result is an error.",
+		"timeout is in seconds; null means 120. A command still running at its timeout is killed with its process group. " +
+		"Processes it leaves running in its process group are killed when it exits, and the result is an error. " +
+		"A process that leaves the group, as setsid does, is not killed.",
 	Parameters: json.RawMessage(`{
 		"type": "object",
 		"properties": {
@@ -77,7 +78,7 @@ func runBash(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case tctx.Err() != nil:
-		return fmt.Errorf("timed out after %s; the command and its children were killed", timeout)
+		return fmt.Errorf("timed out after %s; the command and its process group were killed", timeout)
 	case err == nil, errors.Is(err, exec.ErrWaitDelay):
 		// ErrWaitDelay: bash succeeded, and a child it left held the output.
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
