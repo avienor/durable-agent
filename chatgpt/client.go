@@ -83,7 +83,8 @@ type Client struct {
 }
 
 // New returns a client that asks accessToken for a bearer token before each
-// request. Pass auth.Store.AccessToken: chatgpt does not import auth.
+// request: an OAuth access token for the user's ChatGPT plan. The iona
+// command gets it from its own login store.
 func New(accessToken func(context.Context) (string, error)) *Client {
 	return newClient(accessToken, baseURL)
 }

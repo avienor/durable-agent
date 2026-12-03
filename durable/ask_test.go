@@ -138,6 +138,52 @@ func TestSendKeepsCutOffAnswer(t *testing.T) {
 	}
 }
 
+// Abort while the model streams an answer ends the run as aborted, and the
+// text that arrived before it stays stored.
+func TestAbortMidAnswerKeepsText(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "1, 2")}, hang: true}}}
+	h := open(t, m)
+	c := openConv(t, h, "Count to a million.")
+	for {
+		if _, ok := (<-c.Events()).(Text); ok {
+			break
+		}
+	}
+	if err := c.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	if ev := end(takeRun(t, c, nil)); ev != (RunAborted{}) {
+		t.Fatalf("run ended with %+v, want aborted", ev)
+	}
+	conv, err := h.Read(c.ID(), Window{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, ok := conv.Runs[0].Answer(); !ok || answer.StopReason != model.StopAborted || answer.Text() != "1, 2" {
+		t.Errorf("Answer() = %+v, %v; want aborted, holding %q", answer, ok, "1, 2")
+	}
+}
+
+// pointerCall returns its tool call as a *model.ToolCall, which satisfies
+// model.Part but is not a part the harness stores.
+type pointerCall struct{}
+
+func (pointerCall) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
+	call := &model.ToolCall{ID: "call-1", Name: "read", Arguments: `{"path": "a.txt"}`}
+	return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{call}}, nil
+}
+
+// A part the harness cannot store fails the run and names the part, instead
+// of ending the run as answered without the call.
+func TestModelPartOfUnknownTypeFailsRun(t *testing.T) {
+	h := open(t, pointerCall{})
+	_, evs := ask(t, h, ID{}, "gpt-a", "Read a.txt.")
+	failed, ok := end(evs).(RunFailed)
+	if !ok || !strings.Contains(failed.Failure, "*model.ToolCall") {
+		t.Errorf("run ended with %+v, want failed naming *model.ToolCall", end(evs))
+	}
+}
+
 // Closing a conversation during a run leaves the run unfinished, as a crash
 // would. Opening the conversation again goes on with it at once: the attempt
 // that Close cut off failed as interrupted, and the next one follows its
@@ -341,8 +387,8 @@ func TestReadWindow(t *testing.T) {
 	}
 }
 
-// iona show reads a conversation while iona serve, another process, holds
-// the database's write lock in the middle of a run.
+// iona show reads a conversation while another process holds the
+// database's write lock in the middle of a run.
 func TestReadWhileAnotherProcessWrites(t *testing.T) {
 	dir := t.TempDir()
 	h, err := Open(dir, &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Hi")}}}}, Config{})

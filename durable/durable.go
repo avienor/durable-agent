@@ -40,7 +40,8 @@ var (
 // Turn sends each piece of text to onText as it arrives, returns the
 // message with whatever arrived and a stop reason, and wraps a failure that
 // may pass in model.ErrBrokenStream or model.ErrBusy, so the harness asks
-// again. Tests pass a fake.
+// again. The message's parts are model.Text and model.ToolCall values.
+// Tests pass a fake.
 type Model interface {
 	Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error)
 }

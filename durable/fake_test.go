@@ -23,6 +23,7 @@ type fakeReply struct {
 	reason model.StopReason // Stop when empty
 	err    error            // returned with a reason other than Stop
 	crash  bool             // panic after the deltas, as if the process died
+	hang   bool             // after the deltas, wait until the turn is stopped
 	calls  []model.ToolCall // parts after the text parts
 }
 
@@ -74,6 +75,11 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 	}
 	if r.crash {
 		panic("fake model: crash")
+	}
+	if r.hang {
+		<-ctx.Done()
+		msg.StopReason, msg.Content = model.StopAborted, content()
+		return msg, context.Cause(ctx)
 	}
 	msg.Content = content()
 	if r.reason != "" && r.reason != model.Stop {

@@ -256,11 +256,30 @@ func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emi
 	}
 	seq := 0
 	req := model.Request{Model: r.model, Instructions: h.cfg.Instructions, Messages: history, Tools: h.specs, Now: h.now()}
-	return h.model.Turn(ctx, req, func(d model.TextDelta) error {
+	msg, err := h.model.Turn(ctx, req, func(d model.TextDelta) error {
 		seq++
 		if err := h.appendDelta(r, st.n, seq, d); err != nil {
 			return err
 		}
 		return emit(Text{Delta: d, Run: r.ordinal, Turn: st.turn, Attempt: st.nth, Seq: seq})
 	})
+	if perr := checkParts(msg); perr != nil {
+		msg.StopReason = model.StopError
+		return msg, errors.Join(perr, err)
+	}
+	return msg, err
+}
+
+// checkParts reports a part of msg that the harness cannot store. A
+// *model.ToolCall satisfies model.Part too, and without this check the run
+// would end as answered without running the call.
+func checkParts(msg model.Message) error {
+	for i, p := range msg.Content {
+		switch p.(type) {
+		case model.Text, model.ToolCall:
+		default:
+			return fmt.Errorf("the model returned part %d as %T; a part is a model.Text or model.ToolCall value", i, p)
+		}
+	}
+	return nil
 }

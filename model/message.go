@@ -18,7 +18,7 @@ const (
 type StopReason string
 
 const (
-	Stop        StopReason = "stop"    // the model finished: response.completed
+	Stop        StopReason = "stop"    // the model finished the answer
 	StopError   StopReason = "error"   // a failure cut it off
 	StopAborted StopReason = "aborted" // the caller cancelled the context
 )
@@ -54,19 +54,21 @@ type ToolResultMessage struct {
 	CallID string
 	Name   string
 
-	// Text is all the model reads. The API has no error flag, so an error
-	// result says it is one in its text; IsError is for Iona's own use.
+	// Text is all the model reads, so an error result says it is one in its
+	// text. IsError records that it is one.
 	Text    string
 	IsError bool
 }
 
 func (ToolResultMessage) historyMessage() {}
 
-// Part is one piece of a message's content. Only this package defines parts.
+// Part is one piece of a message's content: a Text or a ToolCall value.
+// Only this package defines parts.
 type Part interface{ part() }
 
-// Text is a run of text. Opaque holds data OpenAI needs back unchanged on the
-// next request: store it with the text and never read it.
+// Text is a run of text. Opaque holds data the model client that wrote it
+// needs back unchanged on the next request: store it with the text and
+// never read it.
 type Text struct {
 	Text   string
 	Opaque string
@@ -80,7 +82,7 @@ type ToolCall struct {
 	ID        string // the provider's call ID, which the result names
 	Name      string
 	Arguments string // JSON, as the model wrote it
-	Opaque    string // what OpenAI needs back unchanged; never read it
+	Opaque    string // what the model client needs back unchanged; never read it
 }
 
 func (ToolCall) part() {}

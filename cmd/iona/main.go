@@ -1,5 +1,6 @@
-// Command iona is Iona's command-line frontend. It parses arguments, calls
-// the core packages and prints results; the work happens in internal/.
+// Command iona is Iona's command-line frontend, and an example host of the
+// durable package. It parses arguments, calls the packages and prints
+// results.
 package main
 
 import (

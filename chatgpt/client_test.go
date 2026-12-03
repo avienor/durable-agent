@@ -316,6 +316,11 @@ func TestTurnKeepsPartialAnswer(t *testing.T) {
 			if errors.Is(err, model.ErrBrokenStream) != tt.broken {
 				t.Errorf("errors.Is(err, ErrBrokenStream) = %v, want %v (err = %v)", !tt.broken, tt.broken, err)
 			}
+			// A failure the server reported mid-stream says nothing about
+			// passing, so the harness does not ask again.
+			if errors.Is(err, model.ErrBusy) {
+				t.Errorf("err = %v matches ErrBusy, want it not to", err)
+			}
 
 			if tt.code == "" {
 				return
@@ -364,11 +369,11 @@ func TestTurnRefused(t *testing.T) {
 		},
 		{
 			name:   "server error",
-			status: http.StatusServiceUnavailable,
-			body:   `{"error": {"code": "server_error", "message": "Overloaded.", "param": null}}`,
+			status: http.StatusInternalServerError,
+			body:   `{"error": {"code": "server_error", "message": "Internal error.", "param": null}}`,
 			want: Error{
-				HTTPStatus: http.StatusServiceUnavailable, Code: "server_error",
-				Message: "Overloaded.", RequestID: testRequestID,
+				HTTPStatus: http.StatusInternalServerError, Code: "server_error",
+				Message: "Internal error.", RequestID: testRequestID,
 			},
 			busy: true,
 		},
