@@ -5,14 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
-	"time"
 
 	"github.com/avienor/iona/internal/durable"
 	"github.com/avienor/iona/internal/model"
@@ -159,71 +155,5 @@ func TestReadLinesReportsReadFailure(t *testing.T) {
 				t.Errorf("ended with %v, want %v", err, tt.want)
 			}
 		})
-	}
-}
-
-// A second iona serve that finds the address taken leaves current naming
-// the conversation the first one serves, even one with no input stored yet.
-func TestServeOnTakenAddressLeavesCurrent(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("IONA_HOME", dir)
-	first, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.Close()
-	current := filepath.Join(dir, "current")
-	const want = "6faf368f84a63b803c801ea1def888fb\n"
-	if err := os.WriteFile(current, []byte(want), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := serve(context.Background(), []string{"-addr", first.Addr().String()}); err == nil {
-		t.Fatal("serve on a taken address succeeded")
-	}
-	got, err := os.ReadFile(current)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != want {
-		t.Errorf("current = %q, want %q", got, want)
-	}
-}
-
-// A second iona serve on another address leaves current naming the
-// conversation the first one serves, even one with no input stored yet.
-func TestSecondServeLeavesCurrent(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("IONA_HOME", dir)
-	ctx, cancel := context.WithCancel(context.Background())
-	served := make(chan error, 1)
-	go func() { served <- serve(ctx, []string{"-addr", "127.0.0.1:0"}) }()
-	current := filepath.Join(dir, "current")
-	var want []byte
-	for want == nil {
-		select {
-		case err := <-served:
-			t.Fatalf("the first serve returned before it wrote current: %v", err)
-		case <-time.After(10 * time.Millisecond):
-		}
-		want, _ = os.ReadFile(current)
-	}
-
-	// The second serve gets a cancelled ctx, so it stops at once if it
-	// starts serving.
-	stopped, stop := context.WithCancel(context.Background())
-	stop()
-	if err := serve(stopped, []string{"-addr", "127.0.0.1:0"}); err == nil {
-		t.Error("a second serve on the same directory succeeded")
-	}
-	got, err := os.ReadFile(current)
-	if err != nil {
-		t.Error(err)
-	} else if string(got) != string(want) {
-		t.Errorf("current = %q, want %q", got, want)
-	}
-	cancel()
-	if err := <-served; err != nil {
-		t.Errorf("the first serve: %v", err)
 	}
 }

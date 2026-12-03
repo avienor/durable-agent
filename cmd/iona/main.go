@@ -24,7 +24,7 @@ import (
 	"github.com/avienor/iona/internal/tool"
 )
 
-const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id | iona serve [-addr host:port] [-model slug]"
+const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
 
 // defaultModel is the model a new conversation asks without -model: the one in
 // OpenAI's plan-usage example. iona models lists the others.
@@ -78,8 +78,6 @@ func run(args []string) error {
 		return show(rest[0])
 	case "resume":
 		return resume(ctx, rest[0])
-	case "serve":
-		return serve(ctx, rest)
 	default:
 		return fmt.Errorf("unknown command %q\n%s", cmd, usage)
 	}

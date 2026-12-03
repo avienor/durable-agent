@@ -98,8 +98,9 @@ func TestRetriesOnlyWhatMayPass(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if why, kind := c.Runs[0].Failed(); why != want.Failure || kind != want.Kind {
-					t.Errorf("the stored run failed with %q, kind %d; want %q, kind %d", why, kind, want.Failure, want.Kind)
+				attempts := c.Runs[0].Turns[0].Attempts
+				if last := attempts[len(attempts)-1]; last.Failure != want.Failure || last.Kind != want.Kind {
+					t.Errorf("the stored attempt failed with %q, kind %d; want %q, kind %d", last.Failure, last.Kind, want.Failure, want.Kind)
 				}
 			}
 		})

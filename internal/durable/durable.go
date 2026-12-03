@@ -186,18 +186,3 @@ func (r Run) Answer() (model.Message, bool) {
 	msg.StopReason = r.StopReason
 	return msg, true
 }
-
-// Failed returns why a run that ended with error failed, and the kind of
-// failure, as its RunFailed event said: the run's own failure, or else its
-// last attempt's. It returns "" for any other run.
-func (r Run) Failed() (string, FailureKind) {
-	if r.StopReason != model.StopError {
-		return "", FailureOther
-	}
-	if r.Failure != "" || len(r.Turns) == 0 {
-		return r.Failure, FailureOther
-	}
-	attempts := r.Turns[len(r.Turns)-1].Attempts
-	last := attempts[len(attempts)-1]
-	return last.Failure, last.Kind
-}
