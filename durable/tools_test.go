@@ -163,18 +163,19 @@ func TestOutputShownInFullStoredBounded(t *testing.T) {
 }
 
 func TestParallelCallsKeepCallOrder(t *testing.T) {
-	secondDone := make(chan struct{})
+	var h *Harness
 	slow := fakeTool("slow", tool.Unsafe, func(ctx context.Context, _ string, out io.Writer) error {
-		select {
-		case <-secondDone:
-		case <-time.After(5 * time.Second):
-			return errors.New("the other call never ran alongside this one")
+		deadline := time.Now().Add(5 * time.Second)
+		for done := false; !done; {
+			if time.Now().After(deadline) {
+				return errors.New("the other call never ended while this one ran")
+			}
+			h.db.QueryRow(`SELECT count(*) = 1 FROM tool_calls WHERE call_id = 'c2' AND result IS NOT NULL`).Scan(&done)
 		}
 		_, err := io.WriteString(out, "first")
 		return err
 	})
 	fast := fakeTool("fast", tool.Unsafe, func(ctx context.Context, _ string, out io.Writer) error {
-		defer close(secondDone)
 		_, err := io.WriteString(out, "second")
 		return err
 	})
@@ -182,7 +183,7 @@ func TestParallelCallsKeepCallOrder(t *testing.T) {
 		{calls: []model.ToolCall{callTo("c1", "slow", "{}"), callTo("c2", "fast", "{}")}},
 		{deltas: []model.TextDelta{text(0, "ok")}},
 	}}
-	h := openWith(t, m, Config{Tools: []tool.Tool{slow, fast}})
+	h = openWith(t, m, Config{Tools: []tool.Tool{slow, fast}})
 
 	_, evs := ask(t, h, ID{}, "gpt-a", "Go.")
 	var finished []string
