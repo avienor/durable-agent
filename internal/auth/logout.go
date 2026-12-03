@@ -11,9 +11,8 @@ import (
 	"time"
 )
 
-// revokeDelays are the pauses between revocation attempts. OpenAI asks apps
-// to retry network failures and 5xx replies while the refresh token is still
-// available, and after Logout deletes it there is no second chance.
+// OpenAI asks apps to retry network failures and 5xx replies while the refresh
+// token is still available.
 var revokeDelays = []time.Duration{time.Second, 2 * time.Second}
 
 // Logout revokes the sign-in at OpenAI and deletes the stored tokens. The
@@ -27,14 +26,9 @@ func (s Store) Logout(ctx context.Context) error {
 }
 
 func (s Store) logout(ctx context.Context, revokeURL string) error {
-	// Hold the lock so another process cannot refresh, and so store a new
-	// refresh token, while this one is revoked.
 	return s.withLock(ctx, func() error {
 		t, err := s.Tokens()
 		if errors.Is(err, ErrSignedOut) {
-			// auth.json may still exist without its client, so clear it anyway.
-			// If that fails, report only the failure: the caller must not
-			// read "already signed out" while tokens are left on disk.
 			if rmErr := s.clearTokens(); rmErr != nil {
 				return rmErr
 			}
@@ -56,7 +50,6 @@ func (s Store) logout(ctx context.Context, revokeURL string) error {
 	})
 }
 
-// revoke revokes t's refresh token, retrying temporary failures.
 func revoke(ctx context.Context, revokeURL string, t Tokens) error {
 	for attempt := 0; ; attempt++ {
 		retry, err := revokeOnce(ctx, revokeURL, t)
@@ -71,8 +64,6 @@ func revoke(ctx context.Context, revokeURL string, t Tokens) error {
 	}
 }
 
-// revokeOnce sends one revocation request. retry reports whether the failure
-// is temporary: a network error or a 5xx reply.
 func revokeOnce(ctx context.Context, revokeURL string, t Tokens) (retry bool, err error) {
 	form := url.Values{
 		"token":           {t.Refresh},

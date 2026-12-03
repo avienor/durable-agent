@@ -16,7 +16,6 @@ import (
 	"github.com/avienor/iona/model"
 )
 
-// Open creates Iona's directory on first use: nothing else may have made it.
 func TestOpenCreatesThenReopens(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "home", ".iona")
 	for i := range 2 {
@@ -30,9 +29,6 @@ func TestOpenCreatesThenReopens(t *testing.T) {
 	}
 }
 
-// The database is the file iona.db in dir, even when dir's name holds
-// characters that mean something in a URI. Two such directories must not
-// share a database, since each has its own locks. A relative dir works too.
 func TestOpenKeepsDatabaseInDir(t *testing.T) {
 	t.Chdir(t.TempDir())
 	base := t.TempDir()
@@ -53,8 +49,6 @@ func TestOpenKeepsDatabaseInDir(t *testing.T) {
 	}
 }
 
-// A database Iona did not write, or wrote with another schema, is refused
-// rather than misread.
 func TestOpenRefusesUnknownDatabase(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -88,9 +82,6 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 	}
 }
 
-// A database from an earlier schema version is upgraded in place. Each run's
-// question becomes its first input, sent when the run started, so its
-// conversations still show and a follow-up still sends them.
 func TestOpenUpgrades(t *testing.T) {
 	const id = "0123456789abcdef0123456789abcdef"
 	v1 := []string{
@@ -171,7 +162,6 @@ func TestOpenUpgrades(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := c.Runs[0].Turns[0]
-			// The input gets the start of its run's first attempt.
 			if want := []Input{{Text: "Hi?", Sent: time.UnixMilli(2)}}; !reflect.DeepEqual(first.Inputs, want) {
 				t.Errorf("old run's inputs = %+v, want %+v", first.Inputs, want)
 			}
@@ -192,9 +182,6 @@ func TestOpenUpgrades(t *testing.T) {
 	}
 }
 
-// An Iona from before the upgrade, still running a conversation, would go on
-// writing the old layout into the upgraded database. Open refuses to upgrade
-// while any conversation's lock is held, and upgrades once it is free.
 func TestOpenRefusesUpgradeWhileConversationRuns(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
@@ -224,7 +211,7 @@ func TestOpenRefusesUpgradeWhileConversationRuns(t *testing.T) {
 		}
 		t.Fatalf("Open while the old process runs = %v, want an error matching ErrBusy", err)
 	}
-	old.Close() // the old process stops
+	old.Close()
 	h, err := Open(dir, nil, Config{})
 	if err != nil {
 		t.Fatalf("Open after the old process stopped: %v", err)

@@ -13,11 +13,8 @@ import (
 // ErrBusy matches the error for a conversation another process is running.
 var ErrBusy = errors.New("busy")
 
-// lock takes the conversation's lock, or fails with ErrBusy if another
-// process holds it. The kernel releases a flock when its process dies, so a
-// free lock on a conversation with an unfinished attempt means the process
-// that started the attempt crashed. Lock files are never deleted: another
-// process may have one open.
+// The kernel releases a flock when its process dies. Lock files are never
+// deleted: another process may have one open.
 func (h *Harness) lock(id ID) (unlock func(), err error) {
 	dir := filepath.Join(h.dir, "locks")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -37,9 +34,8 @@ func (h *Harness) lock(id ID) (unlock func(), err error) {
 	return func() { f.Close() }, nil // closing the file releases the lock
 }
 
-// noneRunning fails with ErrBusy if a process holds the lock of any
-// conversation in dir. Testing a lock takes it for a moment, so a process
-// that opens a conversation just then fails as busy.
+// Testing a lock takes it for a moment, so a process that opens a
+// conversation just then fails as busy.
 func noneRunning(dir string) error {
 	locks := filepath.Join(dir, "locks")
 	entries, err := os.ReadDir(locks)

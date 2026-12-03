@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// revokeServer fakes the revocation endpoint. It answers the requests in
-// order with statuses, repeating the last one, and counts them.
 func revokeServer(t *testing.T, statuses ...int) (*httptest.Server, *atomic.Int32, <-chan url.Values) {
 	var requests atomic.Int32
 	forms := make(chan url.Values, 10)
@@ -60,7 +58,6 @@ func TestLogout(t *testing.T) {
 	if _, err := s.Tokens(); !errors.Is(err, ErrSignedOut) {
 		t.Errorf("after logout, Tokens() error = %v, want ErrSignedOut", err)
 	}
-	// The next sign-in reuses the client and the host.
 	if got, err := s.ClientID(); err != nil || got != "oaiapp_test" {
 		t.Errorf("after logout, ClientID() = %q, %v; want oaiapp_test", got, err)
 	}
@@ -89,7 +86,7 @@ func TestLogoutUnconfirmed(t *testing.T) {
 		attempts int32
 	}{
 		"server keeps failing": {http.StatusServiceUnavailable, 3},
-		"client error":         {http.StatusBadRequest, 1}, // retrying would not help
+		"client error":         {http.StatusBadRequest, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := signedIn(t, time.Hour)
@@ -102,7 +99,6 @@ func TestLogoutUnconfirmed(t *testing.T) {
 			if n := requests.Load(); n != tc.attempts {
 				t.Errorf("revoke endpoint got %d requests, want %d", n, tc.attempts)
 			}
-			// The tokens are deleted even though OpenAI did not confirm.
 			if _, err := s.Tokens(); !errors.Is(err, ErrSignedOut) {
 				t.Errorf("after logout, Tokens() error = %v, want ErrSignedOut", err)
 			}
@@ -118,12 +114,11 @@ func TestLogoutSignedOut(t *testing.T) {
 }
 
 func TestLogoutReportsFailedCleanup(t *testing.T) {
-	// auth.json without its client-id, in a directory where it cannot be deleted.
 	s := NewStore(t.TempDir())
 	if err := s.saveTokens(Tokens{Refresh: "rt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.withLock(t.Context(), func() error { return nil }); err != nil { // creates auth.lock
+	if err := s.withLock(t.Context(), func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(s.dir, 0o500); err != nil {

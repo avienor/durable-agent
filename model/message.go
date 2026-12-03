@@ -1,6 +1,3 @@
-// Package model holds Iona's own message types, which the harness stores
-// and a model client speaks (ADR-0002), and the errors a client wraps its
-// failures in.
 package model
 
 import (
@@ -18,14 +15,13 @@ const (
 type StopReason string
 
 const (
-	Stop        StopReason = "stop"    // the model finished the answer
-	StopError   StopReason = "error"   // a failure cut it off
+	Stop        StopReason = "stop"
+	StopError   StopReason = "error"
 	StopAborted StopReason = "aborted" // the caller cancelled the context
 )
 
-// Message is one utterance in a conversation. An assistant message always
-// has a StopReason and the Model that produced it, and holds whatever
-// arrived even when it did not finish.
+// An assistant message always has a StopReason and the Model that produced
+// it, and holds whatever arrived even when it did not finish.
 type Message struct {
 	Role       Role
 	Content    []Part
@@ -41,21 +37,19 @@ type Message struct {
 }
 
 // HistoryMessage is one entry in the history a request sends: a Message or
-// a ToolResultMessage. Nothing outside this package implements it.
+// a ToolResultMessage.
 type HistoryMessage interface{ historyMessage() }
 
 func (Message) historyMessage() {}
 
-// ToolResultMessage answers one tool call. In history, an assistant
-// message's tool calls are followed at once by their results, in the order
-// of the calls. It is a type of its own rather than a Message with a third
-// role, because a result has no stop reason and no model.
+// In history, an assistant message's tool calls are followed at once by
+// their results, in the order of the calls.
 type ToolResultMessage struct {
 	CallID string
 	Name   string
 
 	// Text is all the model reads, so an error result says it is one in its
-	// text. IsError records that it is one.
+	// text.
 	Text    string
 	IsError bool
 }
@@ -63,12 +57,10 @@ type ToolResultMessage struct {
 func (ToolResultMessage) historyMessage() {}
 
 // Part is one piece of a message's content: a Text or a ToolCall value.
-// Only this package defines parts.
 type Part interface{ part() }
 
-// Text is a run of text. Opaque holds data the model client that wrote it
-// needs back unchanged on the next request: store it with the text and
-// never read it.
+// Opaque holds data the model client that wrote it needs back unchanged on
+// the next request: store it with the text and never read it.
 type Text struct {
 	Text   string
 	Opaque string
@@ -76,8 +68,7 @@ type Text struct {
 
 func (Text) part() {}
 
-// ToolCall is the model asking to run a tool. Only assistant messages hold
-// tool calls.
+// Only assistant messages hold tool calls.
 type ToolCall struct {
 	ID        string // the provider's call ID, which the result names
 	Name      string

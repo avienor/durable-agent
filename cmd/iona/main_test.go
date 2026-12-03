@@ -15,13 +15,11 @@ import (
 	"github.com/avienor/iona/model"
 )
 
-// scripted answers each Turn with the next of replies: an answer, or for an
-// error the run fails with it.
 type scripted struct{ replies []error }
 
 func (s *scripted) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
 	if len(s.replies) == 0 {
-		<-ctx.Done() // the first process: nothing answers before it closes
+		<-ctx.Done()
 		return model.Message{Role: model.RoleAssistant, StopReason: model.StopError}, ctx.Err()
 	}
 	err := s.replies[0]
@@ -35,9 +33,6 @@ func (s *scripted) Turn(ctx context.Context, req model.Request, onText func(mode
 	return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{model.Text{Text: "ok"}}}, nil
 }
 
-// cutOff leaves a new conversation as a killed iona chat would: a run
-// unfinished with an input waiting on it. It opens the conversation again
-// with a model that gives replies.
 func cutOff(t *testing.T, replies ...error) (*durable.Harness, *durable.Conv) {
 	t.Helper()
 	dir := t.TempDir()
@@ -73,8 +68,6 @@ func cutOff(t *testing.T, replies ...error) (*durable.Harness, *durable.Conv) {
 	return h, c
 }
 
-// firstInputs returns the input each stored run started with, and whether
-// its last run has ended.
 func firstInputs(t *testing.T, h *durable.Harness, id durable.ID) ([]string, bool) {
 	t.Helper()
 	conv, err := h.Read(id, durable.Window{})
@@ -88,8 +81,6 @@ func firstInputs(t *testing.T, h *durable.Harness, id durable.ID) ([]string, boo
 	return texts, conv.Runs[len(conv.Runs)-1].StopReason != ""
 }
 
-// iona resume goes on until no run does, so the run that a waiting input
-// starts when the cut-off run answers is answered too.
 func TestResumeFinishesTheRunAnInputStarts(t *testing.T) {
 	h, c := cutOff(t, nil, nil)
 	var p printer
@@ -102,8 +93,6 @@ func TestResumeFinishesTheRunAnInputStarts(t *testing.T) {
 	}
 }
 
-// iona ask -c finishes the runs already in the conversation, so the question
-// always starts a run of its own.
 func TestAskQuestionGetsItsOwnRun(t *testing.T) {
 	h, c := cutOff(t, nil, nil, nil)
 	if err := askIn(t.Context(), h, c, "question"); err != nil {
@@ -115,8 +104,6 @@ func TestAskQuestionGetsItsOwnRun(t *testing.T) {
 	}
 }
 
-// When a run before the question ends without an answer, iona ask -c does not
-// send the question, says so, and says why the run ended.
 func TestAskSaysQuestionWasNotSent(t *testing.T) {
 	h, c := cutOff(t, nil, fmt.Errorf("%w", model.ErrUsageLimit))
 	err := askIn(t.Context(), h, c, "question")
@@ -130,9 +117,6 @@ func TestAskSaysQuestionWasNotSent(t *testing.T) {
 	}
 }
 
-// readLines gives every line it read, then says why the input ended: nil at
-// its end, and the error when reading failed, so iona chat does not take a
-// broken input for Ctrl-D.
 func TestReadLinesReportsReadFailure(t *testing.T) {
 	broken := errors.New("input broke")
 	for _, tt := range []struct {

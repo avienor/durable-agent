@@ -12,9 +12,6 @@ import (
 	"syscall"
 )
 
-// Write writes a whole file. Running it twice writes the same bytes, but a
-// crash may have cut it off after another call changed the file, so it is
-// not declared replay-safe.
 var Write = Tool{
 	Name: "write",
 	Description: "Write a file, replacing what it held. A relative path is relative to the working directory. " +
@@ -48,8 +45,6 @@ func runWrite(ctx context.Context, env Env, args json.RawMessage, out io.Writer)
 	unlock := lockFile(path)
 	defer unlock()
 
-	// A cancel that came while the call waited for the lock stops it here,
-	// before it changes anything.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -57,7 +52,6 @@ func runWrite(ctx context.Context, env Env, args json.RawMessage, out io.Writer)
 		return err
 	}
 	// Not O_TRUNC: the file is emptied only once it is known to be regular.
-	// An existing file keeps its permissions.
 	f, err := openRegular(path, a.Path, os.O_WRONLY|os.O_CREATE)
 	if err != nil {
 		return err
@@ -73,8 +67,6 @@ func runWrite(ctx context.Context, env Env, args json.RawMessage, out io.Writer)
 	return err
 }
 
-// Edit replaces one piece of text in a file. After it has run once, the old
-// text is gone and a second run fails, so it is not replay-safe.
 var Edit = Tool{
 	Name: "edit",
 	Description: "Replace old_text with new_text in a file. old_text must occur in the file exactly once, " +
@@ -134,7 +126,7 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	}
 	edited := text[:i] + a.NewText + text[i+len(a.OldText):]
 	if err := ctx.Err(); err != nil {
-		return err // as in write: the last moment before the file changes
+		return err
 	}
 	if err := replace(f, []byte(edited)); err != nil {
 		return err
@@ -146,12 +138,8 @@ func runEdit(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	return err
 }
 
-// openRegular opens path with flag and returns an error unless it is a
-// regular file; name is the path as the model gave it. A FIFO or a device
-// can block in Open or Read, where a cancel cannot reach, and hold the
-// conversation's lock; bash can still use one. O_NONBLOCK keeps Open from
-// blocking, and the check is on the opened file, so the path cannot be
-// swapped for a FIFO between the two.
+// O_NONBLOCK keeps Open from blocking, and the check is on the opened file,
+// so the path cannot be swapped for a FIFO between the two.
 func openRegular(path, name string, flag int) (*os.File, error) {
 	f, err := os.OpenFile(path, flag|syscall.O_NONBLOCK, 0o644)
 	if errors.Is(err, syscall.ENXIO) {
@@ -172,7 +160,6 @@ func openRegular(path, name string, flag int) (*os.File, error) {
 	return f, nil
 }
 
-// replace makes f hold exactly data.
 func replace(f *os.File, data []byte) error {
 	if err := f.Truncate(0); err != nil {
 		return err

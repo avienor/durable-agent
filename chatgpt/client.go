@@ -14,26 +14,23 @@ import (
 	"time"
 )
 
-// baseURL is the public API. The plan-usage docs forbid ChatGPT's own
-// backend-api endpoints.
+// The plan-usage docs forbid ChatGPT's own backend-api endpoints.
 const baseURL = "https://api.openai.com/v1"
 
-// UsageURL is where the user sees their ChatGPT plan usage.
 const UsageURL = "https://chatgpt.com/settings/usage"
 
 const codeUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
-// streamIdle is how long Turn waits for the server to send anything, from
-// the request on, before it calls the stream broken. A reasoning model may
-// send nothing while it thinks, so this is minutes, not seconds.
+// A reasoning model may send nothing while it thinks, so this is minutes,
+// not seconds.
 const streamIdle = 5 * time.Minute
 
 var errSilent = errors.New("the server sent nothing")
 
 // Error is a failure the server reported, before or during the stream.
 type Error struct {
-	HTTPStatus int    // 200 when the failure arrived mid-stream
-	Code       string // e.g. subscription_sharing_usage_limit_exceeded
+	HTTPStatus int // 200 when the failure arrived mid-stream
+	Code       string
 	Message    string
 	Param      string
 	RequestID  string
@@ -60,9 +57,6 @@ func (e *Error) Error() string {
 	return b.String()
 }
 
-// Is matches model.ErrUsageLimit when the plan's usage ran out, and
-// model.ErrBusy when the server failed or asked to slow down for another
-// reason.
 func (e *Error) Is(target error) bool {
 	usage := e.Code == codeUsageLimit
 	switch target {
@@ -79,19 +73,17 @@ type Client struct {
 	accessToken func(context.Context) (string, error)
 	baseURL     string
 	http        *http.Client
-	idle        time.Duration // streamIdle, shorter in tests
+	idle        time.Duration
 }
 
 // New returns a client that asks accessToken for a bearer token before each
-// request: an OAuth access token for the user's ChatGPT plan. The iona
-// command gets it from its own login store.
+// request: an OAuth access token for the user's ChatGPT plan.
 func New(accessToken func(context.Context) (string, error)) *Client {
 	return newClient(accessToken, baseURL)
 }
 
 func newClient(accessToken func(context.Context) (string, error), baseURL string) *Client {
-	// No client timeout: an answer can stream for minutes. The caller's ctx
-	// bounds every request instead, and Turn gives up on a silent stream.
+	// No client timeout: an answer can stream for minutes.
 	return &Client{accessToken: accessToken, baseURL: baseURL, http: &http.Client{}, idle: streamIdle}
 }
 
@@ -129,8 +121,7 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 //
 // Turn always returns the assistant message, with what arrived so far and a
 // stop reason, even when err is not nil: err is nil exactly when the reason is
-// Stop. Once the stream has ended, a later cancellation does not change the
-// result. A stream the server leaves silent for too long is broken. Turn
+// Stop. A stream the server leaves silent for too long is broken. Turn
 // never retries.
 func (c *Client) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
 	a := answer{model: req.Model}
@@ -156,8 +147,6 @@ func (c *Client) Turn(ctx context.Context, req model.Request, onText func(model.
 	case err == nil:
 		return a.message(model.Stop), nil
 	case ctx.Err() != nil:
-		// However the failure showed itself (a refused token lock, a read
-		// error on a closed body), the cause was the cancel.
 		return a.message(model.StopAborted), fmt.Errorf("answer aborted: %w", ctx.Err())
 	case errors.Is(context.Cause(sctx), errSilent):
 		return a.message(model.StopError), fmt.Errorf("%w: %w for %s", model.ErrBrokenStream, errSilent, c.idle)
@@ -166,8 +155,6 @@ func (c *Client) Turn(ctx context.Context, req model.Request, onText func(model.
 	}
 }
 
-// heartbeat is a response body that pushes the watchdog back by idle
-// whenever bytes arrive.
 type heartbeat struct {
 	io.ReadCloser
 	watchdog *time.Timer
@@ -182,8 +169,6 @@ func (h heartbeat) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// send makes one request with a fresh bearer token. A status other than 2xx
-// becomes an *Error.
 func (c *Client) send(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
 	token, err := c.accessToken(ctx)
 	if err != nil {

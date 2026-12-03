@@ -37,7 +37,6 @@ func replyServer(t *testing.T, status int, body string) *httptest.Server {
 
 func TestAccessTokenStillValid(t *testing.T) {
 	s := signedIn(t, time.Hour)
-	// Nothing listens here: a valid token must not reach the token endpoint.
 	got, err := s.accessToken(t.Context(), "http://127.0.0.1:1/unreachable")
 	if err != nil || got != "old-at" {
 		t.Errorf("accessToken() = %q, %v; want old-at", got, err)
@@ -118,12 +117,11 @@ func TestAccessTokenRefreshesOnce(t *testing.T) {
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		time.Sleep(50 * time.Millisecond) // give the other callers time to pile up
+		time.Sleep(50 * time.Millisecond)
 		io.WriteString(w, grantedReply)
 	}))
 	t.Cleanup(srv.Close)
 
-	// Separate Store values open the lock file separately, as separate processes would.
 	var wg sync.WaitGroup
 	for range 5 {
 		wg.Go(func() {
@@ -140,7 +138,6 @@ func TestAccessTokenRefreshesOnce(t *testing.T) {
 
 func TestAccessTokenStopsWaitingForTheLock(t *testing.T) {
 	s := signedIn(t, time.Hour)
-	// Another process holds the lock and does not let go, as a suspended one would.
 	held, release := make(chan struct{}), make(chan struct{})
 	go NewStore(s.dir).withLock(context.Background(), func() error {
 		close(held)

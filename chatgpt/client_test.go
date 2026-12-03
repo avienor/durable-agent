@@ -107,8 +107,6 @@ func TestTurnStreamsAnAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The message is the second output item, after a reasoning item, but it
-	// is the first part of Iona's message.
 	want := []model.TextDelta{{Part: 0, Text: "Par"}, {Part: 0, Text: "is."}}
 	if !slices.Equal(deltas, want) {
 		t.Errorf("deltas = %v, want %v", deltas, want)
@@ -167,8 +165,6 @@ func TestTurnSendsAnswersBackAsHistory(t *testing.T) {
 	]`)
 }
 
-// A user message's sent time goes before its text, as its own part, in the
-// time zone the time was given in.
 func TestTurnSendsWhenTheUserWrote(t *testing.T) {
 	c, f := newFake(t, stream(t, "completed.sse"))
 
@@ -188,9 +184,6 @@ func TestTurnSendsWhenTheUserWrote(t *testing.T) {
 	]`)
 }
 
-// The time a request is built goes after the newest user message's text,
-// but only while that message ends the history, so the history reads the
-// same up to its end on the next request.
 func TestTurnSendsTheTimeNow(t *testing.T) {
 	c, f := newFake(t, stream(t, "tool-calls.sse"))
 
@@ -226,8 +219,6 @@ var readSpec = model.ToolSpec{
 	Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}`),
 }
 
-// A turn's tool calls come back as parts of the message, in output order,
-// each with its function_call item's ID kept as opaque data.
 func TestTurnReturnsToolCalls(t *testing.T) {
 	c, f := newFake(t, stream(t, "tool-calls.sse"))
 
@@ -255,8 +246,6 @@ func TestTurnReturnsToolCalls(t *testing.T) {
 	]`)
 }
 
-// A message's tool calls go back as function_call items in order, and their
-// results follow as function_call_output items in the same order.
 func TestTurnSendsToolCallsAndResultsBack(t *testing.T) {
 	c, f := newFake(t, stream(t, "tool-calls.sse"))
 
@@ -286,12 +275,11 @@ func TestTurnSendsToolCallsAndResultsBack(t *testing.T) {
 	]`)
 }
 
-// However the stream ends early, the text that arrived comes back.
 func TestTurnKeepsPartialAnswer(t *testing.T) {
 	tests := []struct {
 		fixture string
-		code    string // the server's error code, if it sent one
-		broken  bool   // the stream broke, rather than the server reporting a failure
+		code    string
+		broken  bool
 	}{
 		{fixture: "interrupted.sse", broken: true},
 		{fixture: "incomplete.sse"},
@@ -316,8 +304,6 @@ func TestTurnKeepsPartialAnswer(t *testing.T) {
 			if errors.Is(err, model.ErrBrokenStream) != tt.broken {
 				t.Errorf("errors.Is(err, ErrBrokenStream) = %v, want %v (err = %v)", !tt.broken, tt.broken, err)
 			}
-			// A failure the server reported mid-stream says nothing about
-			// passing, so the harness does not ask again.
 			if errors.Is(err, model.ErrBusy) {
 				t.Errorf("err = %v matches ErrBusy, want it not to", err)
 			}
@@ -345,9 +331,6 @@ func TestTurnUsageLimitMidStream(t *testing.T) {
 	}
 }
 
-// A request the server refuses before streaming comes back as an *Error with
-// everything the server said about it, and an empty assistant message. It
-// matches the model error that tells the harness whether to ask again.
 func TestTurnRefused(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -422,8 +405,6 @@ func TestTurnRefused(t *testing.T) {
 				t.Errorf("errors.Is(err, ErrUsageLimit) = %v, errors.Is(err, ErrBusy) = %v; want %v, %v",
 					errors.Is(err, model.ErrUsageLimit), errors.Is(err, model.ErrBusy), tt.usageLimit, tt.busy)
 			}
-			// Even a turn that got no answer says which model it asked, so
-			// M3 can store it as history.
 			if msg.Role != model.RoleAssistant || msg.StopReason != model.StopError || msg.Model != "gpt-test" || len(msg.Content) != 0 || len(deltas) != 0 {
 				t.Errorf("message = %+v after deltas %v, want an empty assistant message from gpt-test stopped by an error", msg, deltas)
 			}
@@ -431,8 +412,6 @@ func TestTurnRefused(t *testing.T) {
 	}
 }
 
-// Cancelling the context mid-answer stops the turn as aborted, keeping the
-// text that arrived.
 func TestTurnAborted(t *testing.T) {
 	head, err := os.ReadFile(filepath.Join("testdata", "interrupted.sse"))
 	if err != nil {
@@ -442,13 +421,13 @@ func TestTurnAborted(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Write(head)
 		w.(http.Flusher).Flush()
-		<-r.Context().Done() // the rest of the answer never comes
+		<-r.Context().Done()
 	})
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	msg, err := c.Turn(ctx, ask("Capital of France?"), func(model.TextDelta) error {
-		cancel() // the user pressed Ctrl-C after the first delta
+		cancel()
 		return nil
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -459,8 +438,6 @@ func TestTurnAborted(t *testing.T) {
 	}
 }
 
-// A cancel stops the turn even when the rest of the answer has already
-// arrived: onText sees nothing after it.
 func TestTurnAbortedWithAnswerBuffered(t *testing.T) {
 	c, _ := newFake(t, stream(t, "completed.sse"))
 
@@ -480,9 +457,6 @@ func TestTurnAbortedWithAnswerBuffered(t *testing.T) {
 	}
 }
 
-// A server that goes silent, before the answer starts or partway through,
-// breaks the stream once it has sent nothing for idle. The text that
-// arrived stays in the message.
 func TestTurnGivesUpOnSilence(t *testing.T) {
 	head, err := os.ReadFile(filepath.Join("testdata", "interrupted.sse"))
 	if err != nil {
@@ -490,7 +464,7 @@ func TestTurnGivesUpOnSilence(t *testing.T) {
 	}
 	tests := []struct {
 		name string
-		sent []byte // what the server sends before it goes silent
+		sent []byte
 		text string
 	}{
 		{name: "before the response", text: ""},
@@ -519,8 +493,6 @@ func TestTurnGivesUpOnSilence(t *testing.T) {
 	}
 }
 
-// A slow stream is not a silent one: the wait for idle starts over whenever
-// the server sends something, so an answer may take longer than idle.
 func TestTurnWaitsOutASlowStream(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("testdata", "completed.sse"))
 	if err != nil {
@@ -550,8 +522,6 @@ func TestTurnWaitsOutASlowStream(t *testing.T) {
 	}
 }
 
-// When onText fails, the turn stops at once: no more deltas, and the message
-// holds only the text onText was given.
 func TestTurnStopsWhenOnTextFails(t *testing.T) {
 	c, _ := newFake(t, stream(t, "completed.sse"))
 	errFull := errors.New("disk full")
@@ -589,8 +559,6 @@ func TestTurnWithoutToken(t *testing.T) {
 	}
 }
 
-// History that could not have come from Iona is refused before anything is
-// sent.
 func call(id string) model.ToolCall { return model.ToolCall{ID: id, Name: "read", Arguments: "{}"} }
 
 func calling(calls ...model.ToolCall) model.Message {

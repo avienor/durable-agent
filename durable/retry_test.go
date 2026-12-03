@@ -14,8 +14,6 @@ import (
 	"github.com/avienor/iona/tool"
 )
 
-// A turn that fails with retryable errors is asked again after each backoff,
-// and only the last attempt's answer goes back as history.
 func TestRetries(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
@@ -57,8 +55,6 @@ func TestRetries(t *testing.T) {
 	}
 }
 
-// Only a failure that may pass is retried. One that ends the run says so,
-// and says when it needs the frontend's advice.
 func TestRetriesOnlyWhatMayPass(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -105,8 +101,6 @@ func TestRetriesOnlyWhatMayPass(t *testing.T) {
 	}
 }
 
-// After the fifth failure the run ends with the last failure, and the
-// conversation can go on.
 func TestGivesUpAfterFiveAttempts(t *testing.T) {
 	m := &fakeModel{}
 	for range 5 {
@@ -131,8 +125,6 @@ func TestGivesUpAfterFiveAttempts(t *testing.T) {
 	}
 }
 
-// An abort during a backoff ends the run as aborted, and no new attempt
-// starts.
 func TestAbortedDuringBackoff(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
@@ -155,9 +147,7 @@ func TestAbortedDuringBackoff(t *testing.T) {
 	}
 }
 
-// A stream can break after a whole tool call arrived. That call never runs,
-// so it has a result saying so, and an abort during the backoff leaves a
-// history the next input can send.
+// A stream can break after a whole tool call arrived.
 func TestAbortedDuringBackoffAfterACall(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{calls: []model.ToolCall{callTo("c1", "echo", "hi")}, reason: model.StopError, err: errBroken},

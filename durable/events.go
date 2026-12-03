@@ -8,9 +8,7 @@ import (
 
 // Event is what a run reports to the frontend that has its conversation
 // open, on the conversation's Events channel. Each event is sent after the
-// commit that holds what it reports. The kinds below are the only ones:
-// isEvent is unexported, so no other package can add one. Every field can be
-// compared, so a test can compare events with reflect.DeepEqual.
+// commit that holds what it reports.
 type Event interface{ isEvent() }
 
 type (
@@ -34,10 +32,8 @@ type (
 	// CallOutput is output a running call wrote. It is all of it, while only
 	// a bounded part is stored and read by the model.
 	CallOutput struct{ CallID, Text string }
-	// CallEnded is a call's result, as the model reads it.
-	CallEnded struct{ Result model.ToolResultMessage }
-	// InputQueued reports an input that waits on the run going on. It
-	// holds the text, which a frontend that did not send it lacks.
+	CallEnded  struct{ Result model.ToolResultMessage }
+	// InputQueued reports an input that waits on the run going on.
 	InputQueued struct {
 		Input InputID
 		Text  string
@@ -72,7 +68,6 @@ func (RunAborted) isEvent()     {}
 // another, but not read it.
 type InputID struct{ n int64 }
 
-// FailureKind says whether a failure needs advice the frontend can give.
 type FailureKind int
 
 const (
@@ -80,8 +75,6 @@ const (
 	FailureUsageLimit             // the plan's usage ran out
 )
 
-// failureKinds names each kind but FailureOther as attempts.failure_kind
-// stores it.
 var failureKinds = map[FailureKind]string{FailureUsageLimit: "usage_limit"}
 
 func failureKind(err error) FailureKind {

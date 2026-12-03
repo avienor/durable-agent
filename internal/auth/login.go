@@ -42,8 +42,7 @@ var errNoPlanUsage = errors.New("ChatGPT plan usage was not granted")
 
 type Tokens struct {
 	// ClientID is the client OpenAI issued at registration. Refreshing and
-	// signing in again need it. Store keeps it in its own file, not in
-	// auth.json, so it outlives the tokens.
+	// signing in again need it.
 	ClientID string    `json:"-"`
 	Access   string    `json:"access_token"`
 	Refresh  string    `json:"refresh_token"`
@@ -63,21 +62,16 @@ type LoginOptions struct {
 	AgentName string
 	OpenURL   func(url string)
 
-	// Store.Login fills these in from the store.
 	hostID string
 	// clientID is the client issued at an earlier sign-in, which OpenAI asks
-	// apps to reuse. Empty registers a new client.
+	// apps to reuse.
 	clientID string
 }
 
-// Login signs the user in with ChatGPT and stores the tokens. It waits for
-// the browser to return to a local callback server, then exchanges the
-// authorization code for tokens. It waits until the user finishes or ctx is
-// cancelled.
+// Login waits until the user finishes or ctx is cancelled.
 //
 // It reuses the stored client and registers a new one only when there is
-// none. A newly issued client ID is stored even if the sign-in then fails,
-// so the next attempt reuses it instead of registering yet another client.
+// none. A newly issued client ID is stored even if the sign-in then fails.
 func (s Store) Login(ctx context.Context, opts LoginOptions) error {
 	return s.login(ctx, opts, callbackAddr, tokenURL)
 }
@@ -92,8 +86,6 @@ func (s Store) login(ctx context.Context, opts LoginOptions, addr, tokenURL stri
 	}
 
 	issued, t, signInErr := signIn(ctx, opts, addr, tokenURL)
-	// Store under the lock, so a refresh or logout in another process cannot
-	// overwrite or delete what this sign-in stores.
 	return s.withLock(ctx, func() error {
 		if issued != "" && issued != opts.clientID {
 			if err := s.write("client-id", []byte(issued+"\n")); err != nil {
@@ -107,11 +99,7 @@ func (s Store) login(ctx context.Context, opts LoginOptions, addr, tokenURL stri
 	})
 }
 
-// signIn runs one browser sign-in. issued is the client it signed in with,
-// known as soon as the callback arrives, so it is set even when exchanging
-// the code fails afterwards.
 func signIn(ctx context.Context, opts LoginOptions, addr, tokenURL string) (issued string, t Tokens, err error) {
-	// Listen before the browser opens, so the callback has somewhere to land.
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return "", Tokens{}, fmt.Errorf("listen for the sign-in callback (is another login running?): %w", err)
@@ -163,22 +151,18 @@ func authorizationURL(opts LoginOptions, redirectURI, state, challenge string) s
 	return authorizeURL + "?" + q.Encode()
 }
 
-// callbackResult is what the browser brought back to the callback server.
 type callbackResult struct {
 	code     string
 	clientID string
 	err      error
 }
 
-// callbackHandler serves the redirect from OpenAI and sends the first result
-// for this login attempt to results. clientID is the client the login
-// reuses, or "" when it registers a new one.
 func callbackHandler(state, clientID string, results chan<- callbackResult) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+callbackPath, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		// A different state belongs to another login attempt, or to someone
-		// forging a callback. Reject it and keep waiting for ours.
+		// forging a callback.
 		if q.Get("state") != state {
 			http.Error(w, "This sign-in link is out of date. Start the login again.", http.StatusBadRequest)
 			return
@@ -206,7 +190,7 @@ func callbackHandler(state, clientID string, results chan<- callbackResult) http
 
 		select {
 		case results <- res:
-		default: // a result for this attempt was already sent
+		default:
 		}
 	})
 	return mux
@@ -235,12 +219,8 @@ type tokenResponse struct {
 	Scope        string `json:"scope"`
 }
 
-// tokenClient bounds every token request. AccessToken holds the refresh lock
-// while it waits, so a hung request would block every Iona process.
 var tokenClient = &http.Client{Timeout: 30 * time.Second}
 
-// oauthError is an error reply from the token endpoint, such as
-// {"error": "invalid_grant"}.
 type oauthError struct {
 	Status      string `json:"-"`
 	Code        string `json:"error"`
@@ -271,8 +251,6 @@ func requestToken(ctx context.Context, tokenURL string, form url.Values) (tokenR
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		oe := &oauthError{Status: resp.Status}
-		// A reply without an OAuth error code, such as a proxy's HTML page,
-		// is reported as it is.
 		if json.Unmarshal(body, oe) != nil || oe.Code == "" {
 			return tokenResponse{}, fmt.Errorf("token request failed (%s): %s", resp.Status, body)
 		}

@@ -1,6 +1,3 @@
-// Command iona is Iona's command-line frontend, and an example host of the
-// durable package. It parses arguments, calls the packages and prints
-// results.
 package main
 
 import (
@@ -28,12 +25,8 @@ import (
 
 const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
 
-// defaultModel is the model a new conversation asks without -model: the one in
-// OpenAI's plan-usage example. iona models lists the others.
 const defaultModel = "gpt-6.1-sol"
 
-// instructions tell the model who Iona is. They go with every request.
-//
 //go:embed instructions.md
 var instructions string
 
@@ -60,8 +53,6 @@ func run(args []string) error {
 		}
 	}
 
-	// Ctrl-C cancels ctx, so a waiting login stops and frees its port, and
-	// an answer stops streaming.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
@@ -133,9 +124,6 @@ func models(ctx context.Context) error {
 	return nil
 }
 
-// ask asks a question in a new conversation, or with -c in an existing one,
-// and prints the answer as it streams in. Text that arrived stays printed
-// whatever stops the answer; the error then says why it stopped.
 func ask(ctx context.Context, args []string) (err error) {
 	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the error returned below says it once
@@ -168,9 +156,6 @@ func ask(ctx context.Context, args []string) (err error) {
 	return askIn(ctx, h, c, question)
 }
 
-// askIn sends question in c as a run of its own and prints that run. Runs
-// that were cut off go on first. If one ends without an answer, the question
-// is not sent, as an input waiting on such a run is not.
 func askIn(ctx context.Context, h *durable.Harness, c *durable.Conv, question string) error {
 	var p printer
 	if c.Resumed() {
@@ -184,11 +169,6 @@ func askIn(ctx context.Context, h *durable.Harness, c *durable.Conv, question st
 	return follow(ctx, c, &p)
 }
 
-// chat keeps a conversation open, a new one or with -c an existing one,
-// sends it each line read, and prints its runs as they go. A line typed
-// during a run steers it. Ctrl-C stops the run going on and keeps chat
-// open; Ctrl-D leaves. Leaving during a run leaves it unfinished, and the
-// next chat -c, ask -c or resume goes on with it.
 func chat(args []string) (err error) {
 	flags := flag.NewFlagSet("chat", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -216,7 +196,6 @@ func chat(args []string) (err error) {
 	}
 	defer closeConv(c, &err)
 
-	// Each Ctrl-C reaches this channel rather than ending the process.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
@@ -251,13 +230,11 @@ func chat(args []string) (err error) {
 				return err
 			}
 		case err := <-printed:
-			return err // the events ended: the deferred Close says why
+			return err
 		}
 	}
 }
 
-// printRuns prints c's events until they end, with a line saying why each
-// run ended, unless the model answered.
 func printRuns(c *durable.Conv) error {
 	var p printer
 	for ev := range c.Events() {
@@ -273,8 +250,6 @@ func printRuns(c *durable.Conv) error {
 	return nil
 }
 
-// leave closes c once the user is done, waits until its last event is
-// printed, and says how to go on with a run left unfinished.
 func leave(h *durable.Harness, c *durable.Conv, printed <-chan error) error {
 	if err := c.Close(); err != nil {
 		return err
@@ -292,11 +267,10 @@ func leave(h *durable.Harness, c *durable.Conv, printed <-chan error) error {
 	return nil
 }
 
-// runGoesOn reports whether the conversation's last run has not ended.
 func runGoesOn(h *durable.Harness, id durable.ID) (bool, error) {
 	conv, err := h.Read(id, durable.Window{Last: 1})
 	if errors.Is(err, durable.ErrNotFound) {
-		return false, nil // left before the first line: nothing was stored
+		return false, nil
 	}
 	if err != nil {
 		return false, err
@@ -304,9 +278,6 @@ func runGoesOn(h *durable.Harness, id durable.ID) (bool, error) {
 	return conv.Runs[len(conv.Runs)-1].StopReason == "", nil
 }
 
-// readLines sends each line of r, without its newline, and closes the
-// channel at the end of r. ended then gives nil, or the error that stopped
-// the reading before the end.
 func readLines(r io.Reader) (lines <-chan string, ended <-chan error) {
 	out, end := make(chan string), make(chan error, 1)
 	go func() {
@@ -329,8 +300,6 @@ func readLines(r io.Reader) (lines <-chan string, ended <-chan error) {
 	return out, end
 }
 
-// target returns the conversation that -c names, or the zero ID for a new
-// one, and the model that -model names, which a new conversation needs.
 func target(conv, slug string) (durable.ID, string, error) {
 	if conv == "" {
 		if slug == "" {
@@ -342,8 +311,6 @@ func target(conv, slug string) (durable.ID, string, error) {
 	return id, slug, err
 }
 
-// resume goes on with a run that a crash or a leave cut off, and prints the
-// rest of it.
 func resume(ctx context.Context, arg string) (err error) {
 	id, err := durable.ParseID(arg)
 	if err != nil {
@@ -369,10 +336,6 @@ func resume(ctx context.Context, arg string) (err error) {
 	return finish(ctx, h, c, &p)
 }
 
-// finish prints c's runs until none goes on. A run's answer can start the
-// next run with the inputs that waited on it, in the commit that ends it, so
-// the store says whether another run follows. It stops at the first run that
-// ends without an answer, which starts no other, and returns why it ended.
 func finish(ctx context.Context, h *durable.Harness, c *durable.Conv, p *printer) error {
 	for {
 		if err := follow(ctx, c, p); err != nil {
@@ -385,8 +348,6 @@ func finish(ctx context.Context, h *durable.Harness, c *durable.Conv, p *printer
 	}
 }
 
-// follow prints c's events until a run ends, and returns why it ended, unless
-// the model answered. Ctrl-C aborts the run going on.
 func follow(ctx context.Context, c *durable.Conv, p *printer) error {
 	stop := context.AfterFunc(ctx, func() {
 		if err := c.Abort(); err != nil {
@@ -396,18 +357,16 @@ func follow(ctx context.Context, c *durable.Conv, p *printer) error {
 	defer stop()
 	for ev := range c.Events() {
 		if err := p.print(ev); err != nil {
-			return err // closing leaves the run unfinished, to go on with later
+			return err
 		}
 		switch ev.(type) {
 		case durable.RunAnswered, durable.RunAborted, durable.RunFailed:
 			return runErr(ev)
 		}
 	}
-	return c.Close() // the events ended before the run did: Close says why
+	return c.Close()
 }
 
-// runErr returns why a run ended, for an event that ends one without an
-// answer, and nil for any other event.
 func runErr(ev durable.Event) error {
 	switch ev := ev.(type) {
 	case durable.RunAborted:
@@ -422,17 +381,12 @@ func runErr(ev durable.Event) error {
 	return nil
 }
 
-// closeConv closes c, and sets *err to Close's error if nothing failed
-// before.
 func closeConv(c *durable.Conv, err *error) {
 	if cerr := c.Close(); *err == nil {
 		*err = cerr
 	}
 }
 
-// show prints a conversation: each input where it joined, the attempts that
-// failed, the answer, the inputs still waiting, and those that were never
-// sent.
 func show(arg string) error {
 	id, err := durable.ParseID(arg)
 	if err != nil {
@@ -460,8 +414,6 @@ func show(arg string) error {
 				}
 			}
 			last := turn.Attempts[len(turn.Attempts)-1].Answer
-			// An unfinished run's last turn is shown when it stopped to call
-			// tools, so a call that is running or was cut off shows too.
 			if i == len(r.Turns)-1 && (ok || last.StopReason != model.Stop) {
 				break
 			}
@@ -491,8 +443,6 @@ func show(arg string) error {
 	return nil
 }
 
-// showCalls prints a turn's tool calls, each with what the model read of
-// its result.
 func showCalls(calls []durable.Call) {
 	for _, c := range calls {
 		fmt.Printf("  tool %s %s\n", c.Call.Name, c.Call.Arguments)
@@ -508,22 +458,17 @@ func indent(s, prefix string) string {
 	return prefix + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+prefix)
 }
 
-// printer shows a run as it goes: each retry and the tool calls on stderr,
-// the model's text on stdout. Everything is printed once it is committed,
-// before the attempt or call ends, so after a retry stdout also holds the
-// failed attempt's text; the "retrying" line on stderr marks where it
-// stopped.
 type printer struct {
-	open    io.Writer                  // the stream whose last line has not ended; nil if none
-	shown   map[string]bool            // calls whose output was printed
-	waiting map[durable.InputID]string // inputs reported as queued, by text
+	open    io.Writer
+	shown   map[string]bool
+	waiting map[durable.InputID]string
 }
 
 func (p *printer) print(ev durable.Event) error {
 	switch ev := ev.(type) {
 	case durable.AttemptStarted:
 		if ev.Attempt == 1 {
-			return nil // a new turn needs no line of its own
+			return nil
 		}
 		p.endLine()
 		_, err := fmt.Fprintf(os.Stderr, "retrying: attempt %d\n", ev.Attempt)
@@ -555,8 +500,6 @@ func (p *printer) print(ev durable.Event) error {
 			return err
 		}
 		if !p.shown[r.CallID] || r.IsError {
-			// What the model read, when its output was not shown or it
-			// carries Iona's notes.
 			_, err := fmt.Fprintln(os.Stderr, indent(r.Text, "  "))
 			return err
 		}
@@ -584,14 +527,12 @@ func (p *printer) print(ev durable.Event) error {
 	return nil
 }
 
-// line prints a line of its own on stderr.
 func (p *printer) line(text string) error {
 	p.endLine()
 	_, err := fmt.Fprintln(os.Stderr, text)
 	return err
 }
 
-// write prints text to w, keeping track of whether it ended its line.
 func (p *printer) write(w io.Writer, text string) error {
 	if text == "" {
 		return nil
@@ -604,9 +545,6 @@ func (p *printer) write(w io.Writer, text string) error {
 	return err
 }
 
-// endLine ends the last line printed, on the stream it was printed to, if
-// it has not ended. The model's text goes to stdout and a call's output to
-// stderr, and either may be redirected.
 func (p *printer) endLine() {
 	if p.open != nil {
 		fmt.Fprintln(p.open)
@@ -614,11 +552,6 @@ func (p *printer) endLine() {
 	}
 }
 
-// harness opens the durable harness in Iona's directory, with the four
-// built-in tools and no turn limit: the user watches the run and can stop
-// it. A new conversation's tools run in the current directory. Its model
-// client signs requests with the stored tokens, but asks for them only when
-// it sends one, so show works signed out.
 func harness() (*durable.Harness, error) {
 	dir, err := home.Dir()
 	if err != nil {
@@ -631,8 +564,6 @@ func harness() (*durable.Harness, error) {
 	return durable.Open(dir, chatgpt.New(auth.NewStore(dir).AccessToken), durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd})
 }
 
-// client returns a model client that signs its requests with the stored
-// tokens, refreshing them when needed.
 func client() (*chatgpt.Client, error) {
 	dir, err := home.Dir()
 	if err != nil {
@@ -641,9 +572,6 @@ func client() (*chatgpt.Client, error) {
 	return chatgpt.New(auth.NewStore(dir).AccessToken), nil
 }
 
-// openBrowser prints url, then tries to open it in the default browser.
-// The URL is printed first so the user can still sign in when no browser
-// opens, for example over SSH.
 func openBrowser(url string) {
 	fmt.Printf("Sign in with ChatGPT in your browser. If it does not open, visit:\n\n  %s\n\n", url)
 
@@ -651,6 +579,5 @@ func openBrowser(url string) {
 	if runtime.GOOS == "darwin" {
 		opener = "open"
 	}
-	// Ignore the error: the printed URL is the fallback.
 	_ = exec.Command(opener, url).Start()
 }

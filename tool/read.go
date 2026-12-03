@@ -11,8 +11,6 @@ import (
 	"os"
 )
 
-// Read reads a text file. Reading has no effect, so a call cut off by a
-// crash runs again.
 var Read = Tool{
 	Name: "read",
 	Description: "Read a text file. A relative path is relative to the working directory. " +
@@ -42,7 +40,7 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	if err := decode(args, &a); err != nil {
 		return err
 	}
-	first, last := 1, -1 // last -1: to the end
+	first, last := 1, -1
 	switch {
 	case a.Path == "":
 		return errors.New("path is empty")
@@ -70,7 +68,7 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	}
 
 	line := 1
-	inLine := false // line has started: a piece of it has been read
+	inLine := false
 	for last < 0 || line <= last {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -92,7 +90,7 @@ func runRead(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 		if errors.Is(err, io.EOF) {
 			have := line - 1
 			if inLine {
-				have = line // a last line without a newline
+				have = line
 			}
 			if a.Offset != nil && first > have {
 				return fmt.Errorf("%s has %d lines, so there is no line %d", a.Path, have, first)

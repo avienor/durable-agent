@@ -25,7 +25,6 @@ func lines(n int) string {
 	return b.String()
 }
 
-// fill writes s to a new buffer in pieces of size n, as a pipe would.
 func fill(keep Keep, s string, n int) Output {
 	b := NewBuffer(keep)
 	for len(s) > 0 {
@@ -58,7 +57,6 @@ func TestBuffer(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Any way the output arrives, the buffer ends the same.
 			for _, n := range []int{1, 7, 4096, len(tt.in)} {
 				got := fill(tt.keep, tt.in, n)
 				if got.Text != tt.text || got.DroppedLines != tt.lines || got.DroppedBytes != tt.bytes || got.Keep != tt.keep {
@@ -147,8 +145,6 @@ func TestRead(t *testing.T) {
 	}
 }
 
-// The file tools refuse a file that is not a regular one, such as a FIFO
-// with no peer, rather than block where a cancel cannot reach them.
 func TestFileToolsRefuseSpecialFiles(t *testing.T) {
 	dir := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o644); err != nil {
@@ -191,8 +187,6 @@ func TestBash(t *testing.T) {
 	}
 }
 
-// A timeout and a cancel both kill the command's children, not only bash,
-// also when bash has exited and a child it left still holds the output.
 func TestBashKillsItsChildren(t *testing.T) {
 	for _, tt := range []struct {
 		name, command string
@@ -230,8 +224,6 @@ func TestBashKillsItsChildren(t *testing.T) {
 	}
 }
 
-// A process the command leaves running in the background is killed when the
-// command exits, before its timeout, and the result says so.
 func TestBashKillsWhatItLeavesRunning(t *testing.T) {
 	for _, tt := range []struct{ name, command string }{
 		{"holding the output", "sleep 30 & echo $! > pid"},
@@ -251,7 +243,7 @@ func TestBashKillsWhatItLeavesRunning(t *testing.T) {
 	}
 }
 
-// gone reports whether process pid has ended (a zombie has ended).
+// a zombie has ended
 func gone(pid int) bool {
 	if syscall.Kill(pid, 0) != nil {
 		return true
@@ -278,7 +270,6 @@ func TestWriteAndEdit(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "aaa"), []byte("aaa"), 0o644)
 	for _, tt := range []struct{ args, err string }{
 		{`{"path": "a/b.txt", "old_text": "hello", "new_text": "bye"}`, "occurs more than once"},
-		// The two matches overlap: "aa" starts at 0 and at 1.
 		{`{"path": "aaa", "old_text": "aa", "new_text": "b"}`, "occurs more than once"},
 		{`{"path": "a/b.txt", "old_text": "missing", "new_text": "x"}`, "does not occur"},
 		{`{"path": "a/b.txt", "old_text": "hello world", "new_text": "bye world"}`, ""},
@@ -294,8 +285,6 @@ func TestWriteAndEdit(t *testing.T) {
 	}
 }
 
-// A write or edit cancelled before it changes the file, such as while it
-// waits for another call on the same file, leaves the file alone.
 func TestCancelledWriteAndEditChangeNothing(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f")
@@ -322,12 +311,9 @@ func TestCancelledWriteAndEditChangeNothing(t *testing.T) {
 	}
 }
 
-// Parallel edits of one file each land: none reads the file between
-// another's read and write, even when some name it by a relative path
-// and some by its absolute one.
 func TestParallelEditsOfOneFile(t *testing.T) {
 	dir := t.TempDir()
-	t.Chdir(dir) // with no Env.Dir, a relative path is relative to the process
+	t.Chdir(dir)
 	os.WriteFile(filepath.Join(dir, "f"), []byte("END\n"), 0o644)
 	var wg sync.WaitGroup
 	for i := range 50 {

@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// The example from RFC 7636 Appendix B.
 func TestChallengeForRFCExample(t *testing.T) {
 	got := challengeFor("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
 	want := "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"

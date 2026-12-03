@@ -47,8 +47,6 @@ func openWith(t *testing.T, m Model, cfg Config) *Harness {
 	return h
 }
 
-// A run goes on while the model calls tools: each call's result goes back
-// with the next request, after the message that asked for it.
 func TestRunWithTools(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Looking.")}, calls: []model.ToolCall{callTo("c1", "echo", "hi"), callTo("c2", "echo", "there")}},
@@ -105,8 +103,6 @@ func TestRunWithTools(t *testing.T) {
 	}
 }
 
-// Instructions go with every request of a run, and come from the harness
-// that sends: a conversation does not keep the text it started with.
 func TestEveryRequestCarriesInstructions(t *testing.T) {
 	dir := t.TempDir()
 	m := &fakeModel{replies: []fakeReply{
@@ -137,8 +133,6 @@ func TestEveryRequestCarriesInstructions(t *testing.T) {
 	}
 }
 
-// A call's output is shown in full, as a terminal would show it, while the
-// model reads and the store keeps only its bounded end.
 func TestOutputShownInFullStoredBounded(t *testing.T) {
 	printed := strings.Repeat("first\n", 10_000) + strings.Repeat("last\n", 10_000)
 	loud := fakeTool("loud", tool.Unsafe, func(_ context.Context, _ string, out io.Writer) error {
@@ -168,13 +162,11 @@ func TestOutputShownInFullStoredBounded(t *testing.T) {
 	}
 }
 
-// Calls of one turn run at once, and their results reach the model in the
-// order of the calls, whatever order they finish in.
 func TestParallelCallsKeepCallOrder(t *testing.T) {
 	secondDone := make(chan struct{})
 	slow := fakeTool("slow", tool.Unsafe, func(ctx context.Context, _ string, out io.Writer) error {
 		select {
-		case <-secondDone: // only possible if the calls run at once
+		case <-secondDone:
 		case <-time.After(5 * time.Second):
 			return errors.New("the other call never ran alongside this one")
 		}
@@ -209,8 +201,6 @@ func TestParallelCallsKeepCallOrder(t *testing.T) {
 	}
 }
 
-// A call to a tool the harness does not have gets an error result, and the
-// run goes on.
 func TestCallToUnknownTool(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{calls: []model.ToolCall{callTo("c1", "nope", "{}")}},
@@ -224,7 +214,6 @@ func TestCallToUnknownTool(t *testing.T) {
 	}
 }
 
-// A run that reaches its turn limit ends with an error that names it.
 func TestTurnLimit(t *testing.T) {
 	again := fakeReply{calls: []model.ToolCall{callTo("c", "echo", "{}")}}
 	m := &fakeModel{replies: []fakeReply{again, again, again}}
@@ -243,20 +232,15 @@ func TestTurnLimit(t *testing.T) {
 	}
 }
 
-// Abort during a call stops it. It gets an aborted result holding the output
-// committed before, a call that had already finished keeps its result, and
-// the run ends as aborted. The conversation stays open: the next input
-// starts a run that sends both results as history.
 func TestAbortDuringCall(t *testing.T) {
 	var h *Harness
 	stopped, marked := false, false
-	pressed := make(chan struct{}) // closed at the abort
-	checked := make(chan struct{}) // closed once the stopped call looked for the mark
+	pressed := make(chan struct{})
+	checked := make(chan struct{})
 	hang := fakeTool("hang", tool.Unsafe, func(ctx context.Context, _ string, out io.Writer) error {
 		io.WriteString(out, "partial\n")
 		<-ctx.Done()
 		stopped = true
-		// The abort mark is committed before the call is stopped.
 		h.db.QueryRow(`SELECT count(*) = 1 FROM run_control WHERE abort_requested_ms IS NOT NULL`).Scan(&marked)
 		close(checked)
 		return ctx.Err()
@@ -266,9 +250,6 @@ func TestAbortDuringCall(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "ok")}},
 	}}
 	h = openWith(t, m, Config{Tools: []tool.Tool{echo, hang}})
-	// The first commit after the abort, the abort mark's, waits a moment for
-	// the call to look. If the call were stopped first, it would look before
-	// the mark is committed, and see none.
 	var wait sync.Once
 	now := h.now
 	h.now = func() time.Time {
@@ -299,7 +280,6 @@ func TestAbortDuringCall(t *testing.T) {
 		switch ev := ev.(type) {
 		case CallOutput:
 			if ev.CallID == "c2" {
-				// The output is committed: now abort.
 				press.Do(func() {
 					close(pressed)
 					if err := c.Abort(); err != nil {
@@ -337,9 +317,6 @@ func TestAbortDuringCall(t *testing.T) {
 	}
 }
 
-// An abort after a call's intent is committed but before it starts, here
-// while the call waits to be shown, keeps it from starting: it gets an
-// aborted result.
 func TestAbortBeforeCallStarts(t *testing.T) {
 	ran := false
 	write := fakeTool("write", tool.Unsafe, func(context.Context, string, io.Writer) error { ran = true; return nil })
@@ -358,8 +335,6 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 			break
 		}
 	}
-	// The run commits the call's intent, then waits for CallStarted to be
-	// taken, which it is only after the abort.
 	deadline := time.Now().Add(5 * time.Second)
 	for intents := 0; intents == 0; {
 		if time.Now().After(deadline) {
@@ -382,8 +357,6 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 	}
 }
 
-// Abort with no run going on does nothing, and the conversation takes the
-// next input.
 func TestAbortWithNoRun(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris")}}}}
 	h := open(t, m)
@@ -403,9 +376,6 @@ func TestAbortWithNoRun(t *testing.T) {
 	}
 }
 
-// A resume that let a cut-off call run again, and then crashed before the
-// call started, leaves the call for the next resume to decide on again. By
-// then the tool may no longer be replay-safe.
 func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 	dir := t.TempDir()
 	safe := fakeTool("t", tool.Safe, func(context.Context, string, io.Writer) error { return nil })
@@ -414,7 +384,7 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, r := cutOff(t, h, "t", tool.Safe, 1)
-	if _, err := h.recover(r, quiet()); err != nil { // lets the call run again; then the crash
+	if _, err := h.recover(r, quiet()); err != nil {
 		t.Fatal(err)
 	}
 	h.Close()
@@ -434,10 +404,6 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 	}
 }
 
-// cutOff stores what a crash during a call to name leaves: the turn that
-// asked for it, and the call's intent with output, but no result. The tool
-// was declared stored when the call started. It returns the conversation and
-// its run.
 func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int) (ID, run) {
 	t.Helper()
 	id := newID()
@@ -451,7 +417,7 @@ func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int)
 	}
 	for n := 1; n <= runs; n++ {
 		if n > 1 {
-			if _, err := h.recover(r, quiet()); err != nil { // the crash before this run
+			if _, err := h.recover(r, quiet()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -468,9 +434,6 @@ func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int)
 	return id, r
 }
 
-// After a crash, a call runs again only when its tool was replay-safe when
-// it started and still is. Otherwise the model is told it was interrupted,
-// with the output stored before the crash.
 func TestResumeCutOffCall(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -512,7 +475,6 @@ func TestResumeCutOffCall(t *testing.T) {
 	}
 }
 
-// A replay-safe call that crashed the process 5 times is not run again.
 func TestResumeGivesUpOnACallThatKeepsCrashing(t *testing.T) {
 	ran := false
 	safe := fakeTool("t", tool.Safe, func(context.Context, string, io.Writer) error { ran = true; return nil })
@@ -527,9 +489,6 @@ func TestResumeGivesUpOnACallThatKeepsCrashing(t *testing.T) {
 	}
 }
 
-// A crash after an abort committed its mark, but before the run ended, is
-// not taken for a crash in the tool: resume ends the run as aborted and asks
-// the model nothing.
 func TestResumeFinishesAnAbortCutOffByACrash(t *testing.T) {
 	m := &fakeModel{}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
@@ -551,8 +510,6 @@ func TestResumeFinishesAnAbortCutOffByACrash(t *testing.T) {
 	}
 }
 
-// Abort stops a running call even while the frontend takes no events and
-// the run waits to give it the call's output.
 func TestAbortWhileFrontendLags(t *testing.T) {
 	stopped := make(chan struct{})
 	ready := fakeTool("ready", tool.Unsafe, func(ctx context.Context, _ string, out io.Writer) error {
@@ -576,7 +533,6 @@ func TestAbortWhileFrontendLags(t *testing.T) {
 			break
 		}
 	}
-	// Once the output is committed, the run waits to give it to the frontend.
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		var out string
 		h.db.QueryRow(`SELECT output FROM tool_runs`).Scan(&out)

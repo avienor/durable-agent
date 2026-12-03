@@ -1,7 +1,3 @@
-// Package tool defines what a tool is to Iona, what the model reads of a
-// call's output, and the four built-in tools: read, bash, write and edit.
-// The durable layer runs whatever tools its caller passes in; this package
-// does not run them durably (ADR-0001).
 package tool
 
 import (
@@ -37,11 +33,10 @@ func (r Replay) String() string {
 type Keep int
 
 const (
-	Head Keep = iota // the start, as for a file
-	Tail             // the end, as for a command's log
+	Head Keep = iota
+	Tail
 )
 
-// Env is what a call runs in.
 type Env struct {
 	Dir string // the conversation's working directory; relative paths resolve against it
 }
@@ -53,9 +48,9 @@ type Tool struct {
 	Replay      Replay
 	Keep        Keep
 
-	// Run runs one call. It writes output to out as it goes, and returns an
-	// error to make the result an error result. It must return soon after
-	// ctx is cancelled, and only after any process it started has stopped.
+	// Run writes output to out as it goes, and returns an error to make the
+	// result an error result. It must return soon after ctx is cancelled, and
+	// only after any process it started has stopped.
 	Run func(ctx context.Context, env Env, args json.RawMessage, out io.Writer) error
 }
 
@@ -63,13 +58,10 @@ func (t Tool) Spec() model.ToolSpec {
 	return model.ToolSpec{Name: t.Name, Description: t.Description, Parameters: t.Parameters}
 }
 
-// Coding returns the four built-in tools, as pi's CodingTools does.
 func Coding() []Tool {
 	return []Tool{Read, Bash, Write, Edit}
 }
 
-// decode reads a call's arguments into v. The model writes them against a
-// strict schema, but a tool still refuses arguments it does not know.
 func decode(args json.RawMessage, v any) error {
 	d := json.NewDecoder(bytes.NewReader(args))
 	d.DisallowUnknownFields()
@@ -79,9 +71,6 @@ func decode(args json.RawMessage, v any) error {
 	return nil
 }
 
-// resolve returns path as the call means it: relative to env.Dir unless it
-// is absolute. It cleans ".." by the path's text, as pi does, so after a
-// symlink "link/../f" names a different file than bash would open.
 func resolve(env Env, path string) string {
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
@@ -89,20 +78,12 @@ func resolve(env Env, path string) string {
 	return filepath.Join(env.Dir, path)
 }
 
-// files serializes write and edit on one file within this process, so two
-// parallel calls on the same file cannot both read it and then each write
-// over the other's change. It is not a lock against bash or other processes,
-// as in pi.
 var files struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
 }
 
-// lockFile locks path, which resolve returned, and returns the unlock.
 func lockFile(path string) (unlock func()) {
-	// "f" and its absolute path are one file: path is relative when env.Dir
-	// is empty. A symlink and its target are one file too. A path that does
-	// not exist yet is its own key, and so is each hard link to one file.
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}

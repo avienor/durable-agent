@@ -1,4 +1,3 @@
-// Package home locates Iona's directory, where it keeps its state on disk.
 package home
 
 import (

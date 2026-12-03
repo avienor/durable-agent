@@ -9,9 +9,6 @@ import (
 	"github.com/avienor/iona/model"
 )
 
-// fakeModel answers each Turn with the next scripted reply, keeping
-// a Model's contract: deltas go to onText, and the message comes back
-// with what onText was given and a stop reason.
 type fakeModel struct {
 	replies  []fakeReply
 	requests []model.Request
@@ -19,16 +16,14 @@ type fakeModel struct {
 
 type fakeReply struct {
 	deltas []model.TextDelta
-	opaque []string         // per part, on the returned message
-	reason model.StopReason // Stop when empty
-	err    error            // returned with a reason other than Stop
-	crash  bool             // panic after the deltas, as if the process died
-	hang   bool             // after the deltas, wait until the turn is stopped
-	calls  []model.ToolCall // parts after the text parts
+	opaque []string
+	reason model.StopReason
+	err    error
+	crash  bool
+	hang   bool
+	calls  []model.ToolCall
 }
 
-// crash runs f, which must crash as a killed process would: f stops without
-// returning. Every commit f made stays; nothing after the crash runs.
 func crash(t *testing.T, f func()) {
 	t.Helper()
 	defer func() {
@@ -101,8 +96,6 @@ func open(t *testing.T, m Model) *Harness {
 
 func text(part int, s string) model.TextDelta { return model.TextDelta{Part: part, Text: s} }
 
-// withoutSent returns msgs with each user message's sent time cleared, for
-// a test about what was sent rather than when.
 func withoutSent[M model.HistoryMessage](msgs []M) []M {
 	out := make([]M, len(msgs))
 	for i, m := range msgs {
@@ -115,7 +108,6 @@ func withoutSent[M model.HistoryMessage](msgs []M) []M {
 	return out
 }
 
-// texts returns the text of each input in ins.
 func texts(ins []Input) []string {
 	var out []string
 	for _, in := range ins {
@@ -124,8 +116,6 @@ func texts(ins []Input) []string {
 	return out
 }
 
-// withoutPlaces returns evs with each Text's place zeroed, for tests about
-// what a run reports rather than where its text was committed.
 func withoutPlaces(evs []Event) []Event {
 	out := make([]Event, len(evs))
 	for i, ev := range evs {
@@ -137,7 +127,6 @@ func withoutPlaces(evs []Event) []Event {
 	return out
 }
 
-// clock is a fake clock: a sleep moves it forward at once and is recorded.
 type clock struct {
 	t     time.Time
 	slept []time.Duration
@@ -154,11 +143,8 @@ func useClock(h *Harness) *clock {
 	return c
 }
 
-// errBroken is what the model returns for a stream that broke.
 var errBroken = fmt.Errorf("%w: unexpected EOF", model.ErrBrokenStream)
 
-// takeRun takes c's events until a run ends and returns them, its end last.
-// on, if not nil, sees each event as it is taken.
 func takeRun(t *testing.T, c *Conv, on func(Event)) []Event {
 	t.Helper()
 	var evs []Event
@@ -183,8 +169,6 @@ func takeRun(t *testing.T, c *Conv, on func(Event)) []Event {
 	}
 }
 
-// ask opens conversation id, or a new one for the zero ID, sends text for
-// the model slug, and returns the conversation and the run's events.
 func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
 	t.Helper()
 	c, err := h.Open(id, slug)
@@ -198,8 +182,6 @@ func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
 	return c.ID(), takeRun(t, c, nil)
 }
 
-// resume opens conversation id, which must have an unfinished run, and
-// returns the events of that run.
 func resume(t *testing.T, h *Harness, id ID) []Event {
 	t.Helper()
 	c, err := h.Open(id, "")
@@ -220,7 +202,6 @@ func closeConv(t *testing.T, c *Conv) {
 	}
 }
 
-// end returns the last of evs, which ends a run.
 func end(evs []Event) Event {
 	if len(evs) == 0 {
 		return nil
@@ -228,8 +209,6 @@ func end(evs []Event) Event {
 	return evs[len(evs)-1]
 }
 
-// crashRun stores text as the first input of a new conversation and drives
-// its run on this goroutine, where the run must crash: see crash.
 func crashRun(t *testing.T, h *Harness, text string) ID {
 	t.Helper()
 	id := newID()
@@ -241,8 +220,6 @@ func crashRun(t *testing.T, h *Harness, text string) ID {
 	return id
 }
 
-// crashResume goes on with conversation id's unfinished run on this
-// goroutine, as Open would, where it must crash again.
 func crashResume(t *testing.T, h *Harness, id ID) {
 	t.Helper()
 	r, found, err := h.openRun(id)
@@ -256,12 +233,10 @@ func crashResume(t *testing.T, h *Harness, id ID) {
 	})
 }
 
-// quiet is a frontend that ignores every event and is never woken.
 func quiet() *frontend {
 	return &frontend{emit: func(Event) error { return nil }}
 }
 
-// aborted returns a context cancelled as Abort cancels a run's work.
 func aborted(t *testing.T) context.Context {
 	ctx, cancel := context.WithCancelCause(t.Context())
 	cancel(errAborted)

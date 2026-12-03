@@ -56,9 +56,6 @@ func checkHistory(t *testing.T, m *fakeModel, i int, want []model.HistoryMessage
 	}
 }
 
-// A steer sent during a tool call is reported while the call runs, and joins
-// the run after the call's result: the next request has the result, then the
-// steer.
 func TestSteerDuringCall(t *testing.T) {
 	release := make(chan struct{})
 	call := callTo("c1", "gate", "{}")
@@ -81,7 +78,7 @@ func TestSteerDuringCall(t *testing.T) {
 			if want := []string{"Use pnpm."}; !reflect.DeepEqual(texts(conv.Runs[0].Waiting), want) {
 				t.Errorf("Read while the steer waits: Waiting = %+v, want %+v", conv.Runs[0].Waiting, want)
 			}
-			close(release) // the call ends only once the steer has been reported
+			close(release)
 		}
 	})
 	result := tool.Result(call, tool.Output{}, nil)
@@ -113,8 +110,6 @@ func TestSteerDuringCall(t *testing.T) {
 	}
 }
 
-// Two steers sent during one tool round both join at its end, in the order
-// they were sent.
 func TestTwoSteersJoinInOrder(t *testing.T) {
 	release := make(chan struct{})
 	call := callTo("c1", "gate", "{}")
@@ -156,8 +151,6 @@ func TestTwoSteersJoinInOrder(t *testing.T) {
 	}
 }
 
-// A steer sent while the model writes its answer does not cut the answer
-// off: the answer ends the run, and the steer starts the next one.
 func TestSteerWhileAnswering(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}},
@@ -166,8 +159,6 @@ func TestSteerWhileAnswering(t *testing.T) {
 	h := open(t, m)
 	c := openConv(t, h, "Capital of France?")
 
-	// The run waits to give the second delta until the first one's
-	// callback has returned, so the steer is committed before the answer.
 	first := takeRun(t, c, func(ev Event) {
 		if tx, ok := ev.(Text); ok && tx.Delta == text(0, "Pa") {
 			send(t, c, "And Spain?")
@@ -193,9 +184,6 @@ func TestSteerWhileAnswering(t *testing.T) {
 	})
 }
 
-// A run that a steer starts after an answer asks the model the conversation
-// was opened with, as a run Send starts after the answer would, even when the
-// run it waited on asked another.
 func TestSteerStartsRunWithOpenedModel(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "P")}, crash: true},
@@ -226,8 +214,6 @@ func TestSteerStartsRunWithOpenedModel(t *testing.T) {
 	}
 }
 
-// Ctrl-C drops the inputs still waiting: they are reported as dropped before
-// the run's end, kept as not sent, and never reach the model.
 func TestAbortDropsWaitingInputs(t *testing.T) {
 	call := callTo("c1", "gate", "{}")
 	m := &fakeModel{replies: []fakeReply{
@@ -268,7 +254,6 @@ func TestAbortDropsWaitingInputs(t *testing.T) {
 	}
 }
 
-// A run that fails drops the inputs still waiting, as Ctrl-C does.
 func TestFailureDropsWaitingInputs(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "r")}, reason: model.StopError, err: errors.New("bad request")},
@@ -295,9 +280,6 @@ func TestFailureDropsWaitingInputs(t *testing.T) {
 	}
 }
 
-// Send returns once its input is committed, even while the run waits for
-// the frontend to take an event. The inputs it stored meanwhile are reported
-// when the frontend reads again.
 func TestSendWhileRunWaitsForFrontend(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Paris")}},
@@ -306,7 +288,6 @@ func TestSendWhileRunWaitsForFrontend(t *testing.T) {
 	h := open(t, m)
 	c := openConv(t, h, "Capital of France?")
 
-	// Nothing reads Events yet: the run waits to give InputJoined.
 	sent := make(chan error)
 	go func() {
 		for _, s := range []string{"And Spain?", "And Italy?"} {
@@ -342,9 +323,6 @@ func TestSendWhileRunWaitsForFrontend(t *testing.T) {
 	})
 }
 
-// A steer sent during the backoff before a retry is reported during the
-// wait. The retry answers, so the steer starts the next run at once, though
-// the wait took its wake-up.
 func TestSteerDuringBackoff(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{reason: model.StopError, err: errBroken},
@@ -352,16 +330,12 @@ func TestSteerDuringBackoff(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Madrid")}},
 	}}
 	h := open(t, m)
-	// The backoff lasts an hour, unless the steer wakes it: then it is over.
 	sleeping := make(chan struct{})
 	woken := false
 	h.sleep = func(ctx context.Context, _ time.Duration, wake <-chan struct{}) (bool, error) {
 		if woken {
 			return false, nil
 		}
-		// The Send that started the run left a signal if nothing took it yet.
-		// The run cannot get here before that Send returns: it waits for the
-		// test to take its first event.
 		select {
 		case <-wake:
 		default:
@@ -394,9 +368,6 @@ func TestSteerDuringBackoff(t *testing.T) {
 	})
 }
 
-// An abort committed after the run's goroutine last read the run still drops
-// the waiting inputs, whether the goroutine goes on to start the next turn or
-// to commit an answer: the input never joins.
 func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 	call := callTo("c1", "echo", "hi")
 	for _, tt := range []struct {
@@ -423,8 +394,6 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 			if _, _, err := h.accept(id, Input{Text: "Use pnpm."}, "gpt-a"); err != nil {
 				t.Fatal(err)
 			}
-			// The goroutine has read the run and chosen its step. Now Abort
-			// commits its mark, and then the step commits.
 			if err := h.requestAbort(r); err != nil {
 				t.Fatal(err)
 			}
@@ -453,9 +422,6 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 	}
 }
 
-// pauseNow makes the nth call of h.now wait until release is closed, and
-// closes paused when it starts waiting. A test uses it to hold one commit
-// while another goes in.
 func pauseNow(h *Harness, n int32) (paused <-chan struct{}, release chan<- struct{}) {
 	p, r := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -469,23 +435,18 @@ func pauseNow(h *Harness, n int32) (paused <-chan struct{}, release chan<- struc
 	return p, r
 }
 
-// An Abort whose run ends with an answer before its mark commits stops the
-// run that the waiting input starts, which is the run going on by then.
 func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "one"), text(0, "two")}},
 		{deltas: []model.TextDelta{text(0, "Never sent.")}},
 	}}
 	h := open(t, m)
-	// The first Send calls h.now twice, the first attempt's request once and
-	// the second Send once. The fifth call is Abort's, before its mark
-	// commits.
 	paused, release := pauseNow(h, 5)
 	c := openConv(t, h, "First.")
 	send(t, c, "Steer.")
 	for {
 		if _, ok := (<-c.Events()).(Text); ok {
-			break // the model now waits until "two" is taken
+			break
 		}
 	}
 	aborted := make(chan error, 1)
@@ -504,17 +465,12 @@ func TestAbortAsAnswerEndsStopsNextRun(t *testing.T) {
 	}
 }
 
-// An input sent after the run last read its inputs, but before the answer
-// that ends the run commits, is still reported as queued before it starts
-// the next run.
 func TestSteerJustBeforeAnswerCommitsIsQueued(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Paris")}},
 		{deltas: []model.TextDelta{text(0, "Madrid")}},
 	}}
 	h := open(t, m)
-	// The first Send calls h.now twice and the first attempt's request once.
-	// The fourth call is the answer's, before its commit.
 	paused, release := pauseNow(h, 4)
 	c := openConv(t, h, "Capital of France?")
 	evs := []Event{<-c.Events(), <-c.Events(), <-c.Events()}
@@ -535,9 +491,6 @@ func TestSteerJustBeforeAnswerCommitsIsQueued(t *testing.T) {
 	})
 }
 
-// An input sent after the run last read its inputs, but before the commit
-// that starts the next turn joins it, is still reported as queued before it
-// joins. Here it is sent while the frontend takes an earlier steer's event.
 func TestSteerJustBeforeTurnStartsIsQueued(t *testing.T) {
 	call := callTo("c1", "echo", "hi")
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Done.")}}}}

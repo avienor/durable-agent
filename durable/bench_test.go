@@ -6,9 +6,8 @@ import (
 	"github.com/avienor/iona/model"
 )
 
-// BenchmarkDeltaCommit measures one delta's commit, the cost every piece of
-// text pays before it is shown. b.TempDir is under $TMPDIR, which is often
-// tmpfs, where fsync costs nothing: run with TMPDIR on a real disk.
+// b.TempDir is under $TMPDIR, which is often tmpfs, where fsync costs
+// nothing: run with TMPDIR on a real disk.
 func BenchmarkDeltaCommit(b *testing.B) {
 	for _, sync := range []string{"NORMAL", "FULL"} {
 		b.Run(sync, func(b *testing.B) {

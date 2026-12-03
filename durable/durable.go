@@ -2,10 +2,9 @@
 // a crash loses nothing the user has seen. Every change is a commit, and a
 // caller is given text only after the commit that holds it.
 //
-// A run goes on from turn to turn while the model calls tools. Each call's
-// intent is committed before the tool runs, so a call that a crash cut off is
-// found again: it runs again if its tool is replay-safe, and otherwise the
-// model is told it was interrupted.
+// Each call's intent is committed before the tool runs, so a call that a
+// crash cut off is found again: it runs again if its tool is replay-safe,
+// and otherwise the model is told it was interrupted.
 package durable
 
 import (
@@ -27,21 +26,17 @@ import (
 var (
 	ErrNotFound = errors.New("no conversation")
 
-	// errInterrupted is the failure of an attempt that a crash cut off.
 	errInterrupted = errors.New("interrupted: the process stopped before the attempt ended")
 
-	// What the model is told about a call that did not run to its end.
 	errCallInterrupted = errors.New("interrupted: Iona stopped while this call ran, so it may have had part of its effect")
 	errCallAborted     = errors.New("aborted: the user stopped the run")
 	errCallNotRun      = errors.New("not run: the answer that asked for it did not finish")
 )
 
-// Model asks a model for one turn: chatgpt.Client, or a client of your own.
-// Turn sends each piece of text to onText as it arrives, returns the
+// Model sends each piece of text to onText as it arrives, returns the
 // message with whatever arrived and a stop reason, and wraps a failure that
 // may pass in model.ErrBrokenStream or model.ErrBusy, so the harness asks
 // again. The message's parts are model.Text and model.ToolCall values.
-// Tests pass a fake.
 type Model interface {
 	Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error)
 }
@@ -63,26 +58,20 @@ type Config struct {
 	MaxTurns int
 }
 
-// Harness keeps conversations in a directory, normally ~/.iona:
-//
-//	iona.db          conversations, runs, attempts, tool calls and their output
-//	locks/<id>.lock  held while a process runs that conversation
 type Harness struct {
 	db    *sql.DB
 	dir   string
 	model Model
 	cfg   Config
 	tools map[string]tool.Tool
-	specs []model.ToolSpec // cfg.Tools, as the model is told of them
+	specs []model.ToolSpec
 
-	// The clock, which tests replace.
 	now   func() time.Time
 	sleep func(ctx context.Context, d time.Duration, wake <-chan struct{}) (woke bool, err error)
 }
 
-// Open opens the database in dir, creating both on first use, and asks m for
-// answers. Open does not call m, so a harness that only reads needs no
-// sign-in.
+// Open opens the database in dir, creating both on first use. Open does not
+// call m, so a harness that only reads needs no sign-in.
 func Open(dir string, m Model, cfg Config) (*Harness, error) {
 	if cfg.MaxTurns < 0 {
 		return nil, fmt.Errorf("turn limit %d is negative", cfg.MaxTurns)
@@ -137,7 +126,7 @@ func (id ID) String() string { return id.s }
 
 type Conversation struct {
 	ID   ID
-	Dir  string // where its tools run; empty if it has not run any
+	Dir  string // where its tools run
 	Runs []Run
 }
 
@@ -160,12 +149,11 @@ type Run struct {
 // Turn is one response from the model: the inputs that joined just before
 // it, the attempts to get it, and the tool calls in it.
 type Turn struct {
-	Inputs   []Input   // in the order they were sent, each with the time it was sent
-	Attempts []Attempt // only the last one went to the model
-	Calls    []Call    // the last attempt's calls, in order
+	Inputs   []Input // in the order they were sent
+	Attempts []Attempt
+	Calls    []Call // the last attempt's calls, in order
 }
 
-// Attempt is one request for a turn.
 type Attempt struct {
 	Answer  model.Message // what arrived; its StopReason is empty while the attempt is open
 	Failure string        // why the attempt did not stop; empty if it did or is open
@@ -173,11 +161,10 @@ type Attempt struct {
 	Seq     int // the Seq of the last Text in Answer; 0 before the first
 }
 
-// Call is a tool call and what became of it.
 type Call struct {
 	Call   model.ToolCall
-	Output tool.Output              // its last run's output, as stored
-	Result *model.ToolResultMessage // nil while it has none
+	Output tool.Output // its last run's output, as stored
+	Result *model.ToolResultMessage
 }
 
 // Answer returns the run's answer: the last attempt of its last turn, ended

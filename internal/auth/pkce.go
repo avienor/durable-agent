@@ -1,4 +1,3 @@
-// Package auth signs in with ChatGPT and keeps the resulting tokens fresh.
 package auth
 
 import (

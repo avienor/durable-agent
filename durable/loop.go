@@ -10,44 +10,39 @@ import (
 	"github.com/avienor/iona/tool"
 )
 
-// runState is an unfinished run as stored. The loop reads it again after
-// every step, so there is no state in memory that a crash could lose.
 type runState struct {
 	run      run
-	maxTurns int  // 0: no limit
-	aborting bool // the user stopped the run; settling it is all that is left
+	maxTurns int
+	aborting bool
 	attempts []attemptState
 }
 
 type attemptState struct {
 	n       int
 	ended   bool
-	reason  model.StopReason // empty while open
+	reason  model.StopReason
 	failure string
 	kind    FailureKind
-	retryAt time.Time // when the next attempt may start; zero if none follows
+	retryAt time.Time
 	calls   []callState
 }
 
-// closesTurn reports whether a turn ends with this attempt and the next
-// attempt starts a new one. Turns are not stored; this is what they are.
 func (a attemptState) closesTurn() bool {
 	return a.ended && a.reason == model.Stop && len(a.calls) > 0
 }
 
 type callState struct {
-	part   int // in the message's Content
+	part   int
 	call   model.ToolCall
-	result *model.ToolResultMessage // nil while it has none
-	runs   []toolRun                // each time it started, in order
+	result *model.ToolResultMessage
+	runs   []toolRun
 }
 
-// toolRun is one time a call started: its intent, and its output so far.
 type toolRun struct {
 	number int
-	replay tool.Replay // as the tool declared it when this run started
+	replay tool.Replay
 	ended  bool
-	ending string // returned, crashed or aborted
+	ending string
 	out    tool.Output
 }
 
@@ -58,8 +53,6 @@ func (c callState) lastRun() (toolRun, bool) {
 	return c.runs[len(c.runs)-1], true
 }
 
-// position returns the turn of attempts[i], counting from 1, and the place
-// of the attempt in its turn.
 func (s runState) position(i int) (turn, nth int) {
 	turn, first := 1, 0
 	for j := range i {
@@ -73,17 +66,13 @@ func (s runState) position(i int) (turn, nth int) {
 type step interface{ isStep() }
 
 type (
-	// sendAttempt sends attempt n, which has started, the nth of its turn.
-	sendAttempt struct{ n, turn, nth int }
-	// retryAttempt waits until at and starts attempt n.
+	sendAttempt  struct{ n, turn, nth int }
 	retryAttempt struct {
 		n  int
 		at time.Time
 	}
-	runTools struct{ attempt attemptState }
-	// startTurn starts attempt n, the first of a new turn.
-	startTurn struct{ n int }
-	// limitReached ends the run: it has had its turns.
+	runTools     struct{ attempt attemptState }
+	startTurn    struct{ n int }
 	limitReached struct{ turns int }
 	finishAbort  struct{}
 )
@@ -95,9 +84,6 @@ func (startTurn) isStep()    {}
 func (limitReached) isStep() {}
 func (finishAbort) isStep()  {}
 
-// next decides from what is stored what an unfinished run does now. It is
-// pure, so a new run and a resumed one loop over it alike: whatever a crash
-// left, it is a state next already knows.
 func next(s runState) (step, error) {
 	if s.aborting {
 		return finishAbort{}, nil
@@ -114,7 +100,6 @@ func next(s runState) (step, error) {
 	case !last.retryAt.IsZero():
 		return retryAttempt{n: last.n + 1, at: last.retryAt}, nil
 	case !last.closesTurn():
-		// endAttempt ends the run in the same commit as such an attempt.
 		return nil, fmt.Errorf("run %d is open, but its last attempt ended it", s.run.ordinal)
 	}
 	for _, c := range last.calls {
@@ -128,11 +113,6 @@ func next(s runState) (step, error) {
 	return startTurn{n: last.n + 1}, nil
 }
 
-// drive runs r from where it stands until it ends, and returns the event
-// that reports how it ended. It returns an error instead when it cannot go
-// on: the conversation was closed, which leaves r as a crash would, or a
-// commit failed. Every step commits before the next one starts, and every
-// event is given to f after the commit that holds it.
 func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, error) {
 	for {
 		if closed(ctx) {
@@ -153,7 +133,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 		case sendAttempt:
 			msg, err := h.attempt(ctx, id, r, st, f.emit)
 			if closed(ctx) {
-				return nil, errClosed // the attempt stays open, and the next Open fails it as interrupted
+				return nil, errClosed
 			}
 			at, _ := h.retryAt(st.nth, msg, err)
 			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model)
@@ -214,9 +194,6 @@ func ending(msg model.Message, err error) Event {
 	}
 }
 
-// retry waits until at, then starts attempt n of r. An input sent during the
-// wait is reported at once. An abort during the wait ends the run as aborted
-// instead.
 func (h *Harness) retry(ctx context.Context, r run, n int, at time.Time, f *frontend) (Event, error) {
 	for {
 		woke, err := h.sleep(ctx, at.Sub(h.now()), f.wake)
@@ -242,9 +219,6 @@ func (h *Harness) retry(ctx context.Context, r run, n int, at time.Time, f *fron
 	}
 }
 
-// attempt sends the request for attempt st of r with the conversation so
-// far. Each delta is committed before emit is given it; if the commit fails,
-// the turn stops.
 func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emit func(Event) error) (model.Message, error) {
 	broken := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
 	history, err := h.history(id, r)
@@ -270,9 +244,7 @@ func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emi
 	return msg, err
 }
 
-// checkParts reports a part of msg that the harness cannot store. A
-// *model.ToolCall satisfies model.Part too, and without this check the run
-// would end as answered without running the call.
+// A *model.ToolCall satisfies model.Part too.
 func checkParts(msg model.Message) error {
 	for i, p := range msg.Content {
 		switch p.(type) {

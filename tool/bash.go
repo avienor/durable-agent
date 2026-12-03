@@ -11,12 +11,8 @@ import (
 	"time"
 )
 
-// defaultTimeout is how long a bash call may run when the model sets no
-// timeout.
 const defaultTimeout = 120 * time.Second
 
-// Bash runs a command. A command can do anything, so a call cut off by a
-// crash is never run again.
 var Bash = Tool{
 	Name: "bash",
 	Description: "Run a command with bash -c in the working directory. Standard output and error are merged, " +
@@ -66,14 +62,10 @@ func runBash(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	// A child left running in the background keeps the output pipe open.
-	// After the command exits, wait this long for it, then stop reading.
 	cmd.WaitDelay = time.Second
 
 	err := cmd.Run()
-	// Nothing the call started outlives it: once its result is stored, no
-	// process may still be changing files, and a Ctrl-C could not reach one.
-	// pi lets such a process run. A process that leaves the group, as setsid
-	// does, still escapes.
+	// A process that leaves the group, as setsid does, still escapes.
 	left := false
 	if cmd.Process != nil {
 		left = syscall.Kill(-cmd.Process.Pid, 0) == nil // bash is gone; any member is a child it left
@@ -91,7 +83,7 @@ func runBash(ctx context.Context, env Env, args json.RawMessage, out io.Writer) 
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		failure = fmt.Errorf("exit code %d", exit.ExitCode())
 	default:
-		return err // killed by a signal, or bash did not start
+		return err
 	}
 	if left {
 		failure = errors.Join(failure, errors.New("the command left processes running in the background; they were killed"))

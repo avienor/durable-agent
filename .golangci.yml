@@ -1,6 +1,4 @@
 version: "2"
 linters:
   disable:
-    # Its findings here are deferred Close, Rollback and log writes whose
-    # errors are ignored on purpose.
     - errcheck

@@ -12,18 +12,12 @@ import (
 	"github.com/avienor/iona/tool"
 )
 
-// This file reads and writes runs. Each function that changes state is one
-// commit, so a crash leaves a state that load and next understand.
-
 type run struct {
 	id      int64
 	ordinal int
 	model   string
 }
 
-// inputState is where a user input stands: waiting for the end of the run's
-// tool round, joined to the run's history, or dropped because the run ended
-// without an answer before it could join.
 type inputState string
 
 const (
@@ -38,17 +32,15 @@ type input struct {
 	key   string
 	sent  time.Time
 	state inputState
-	after int // the attempt it joined after; 0 when it joined before the first turn
+	after int
 }
 
-// message returns in as the user message the model is sent.
 func (in input) message() model.Message {
 	msg := model.UserText(in.text)
 	msg.Sent = in.sent
 	return msg
 }
 
-// stored returns in as Read gives it to a frontend.
 func (in input) stored() Input {
 	return Input{Text: in.text, Key: in.key, Sent: in.sent}
 }
@@ -59,8 +51,7 @@ type querier interface {
 	QueryRow(query string, args ...any) *sql.Row
 }
 
-// each runs query and calls scan for each row. It reads every row before it
-// returns, because the database has one connection and open rows hold it:
+// the database has one connection and open rows hold it:
 // scan must not query.
 func each(q querier, scan func(*sql.Rows) error, query string, args ...any) error {
 	rows, err := q.Query(query, args...)
@@ -76,7 +67,6 @@ func each(q querier, scan func(*sql.Rows) error, query string, args ...any) erro
 	return rows.Err()
 }
 
-// exists returns an error matching ErrNotFound if no conversation has id.
 func exists(q querier, id ID) error {
 	err := q.QueryRow(`SELECT 1 FROM conversations WHERE id = ?`, id.s).Scan(new(int))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -85,12 +75,6 @@ func exists(q querier, id ID) error {
 	return err
 }
 
-// accept stores in as the user's next input to conversation id, in one
-// commit, and returns the run it belongs to. While a run is unfinished, the
-// input waits on it. Otherwise it starts a new run, which asks the model
-// slug, joined before the run's first turn. accept stores the conversation
-// too if it is new. If the conversation already holds an input with in's
-// key, accept stores nothing and returns that input and its run.
 func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
@@ -146,8 +130,6 @@ func keyed(q querier, id ID, key string) (r run, in InputID, found bool, err err
 	return r, in, err == nil, err
 }
 
-// startRun stores a new run of conversation id, which asks the model slug,
-// with its first attempt started.
 func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
 	r := run{model: slug}
 	err := tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
@@ -168,8 +150,6 @@ func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
 	return r, nil
 }
 
-// waitingInputs returns the inputs waiting on r, read in tx, in the order
-// they were sent.
 func waitingInputs(tx *sql.Tx, r run) ([]input, error) {
 	var list []input
 	err := each(tx, func(rows *sql.Rows) error {
@@ -183,15 +163,6 @@ func waitingInputs(tx *sql.Tx, r run) ([]input, error) {
 	return list, err
 }
 
-// settleInputs settles the inputs still waiting on r, which ends in tx, and
-// returns them as they were before, so the caller can report each one as
-// queued that its frontend has not heard of. When r ends with an answer
-// they start the next run, joined before its first turn, so no input is
-// left behind an answer. That run asks next, the model the conversation is
-// open with, which may not be the one r asked. When r ends without an
-// answer, or the user stopped it, they are dropped (ADR-0007). The abort
-// mark is read in tx, since Abort may commit it after the run's goroutine
-// last read the run.
 func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([]input, error) {
 	waiting, err := waitingInputs(tx, r)
 	if err != nil || len(waiting) == 0 {
@@ -217,7 +188,6 @@ func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([
 	return waiting, err
 }
 
-// lastModel returns the model the conversation's last run asked.
 func (h *Harness) lastModel(id ID) (string, error) {
 	var slug string
 	err := h.db.QueryRow(`SELECT model FROM runs WHERE conversation_id = ? ORDER BY ordinal DESC LIMIT 1`, id.s).Scan(&slug)
@@ -227,7 +197,6 @@ func (h *Harness) lastModel(id ID) (string, error) {
 	return slug, err
 }
 
-// adoptDir gives conversation id the harness's directory if it has none.
 func (h *Harness) adoptDir(q querier, id ID) error {
 	if h.cfg.Dir == "" {
 		return nil
@@ -236,8 +205,6 @@ func (h *Harness) adoptDir(q querier, id ID) error {
 	return err
 }
 
-// workdir returns the directory conversation id's tools run in, or "" for
-// the process's own.
 func workdir(q querier, id ID) (string, error) {
 	var dir string
 	err := q.QueryRow(`SELECT dir FROM workdirs WHERE conversation_id = ?`, id.s).Scan(&dir)
@@ -260,8 +227,7 @@ func openRun(q querier, id ID) (r run, found bool, err error) {
 	return r, err == nil, err
 }
 
-// appendDelta commits one delta of attempt n. A single statement outside a
-// transaction is a commit of its own.
+// A single statement outside a transaction is a commit of its own.
 func (h *Harness) appendDelta(r run, n, seq int, d model.TextDelta) error {
 	_, err := h.db.Exec(`INSERT INTO deltas (run_id, attempt_no, seq, part_no, text) VALUES (?, ?, ?, ?, ?)`,
 		r.id, n, seq, d.Part, d.Text)
@@ -271,20 +237,11 @@ func (h *Harness) appendDelta(r run, n, seq int, d model.TextDelta) error {
 	return nil
 }
 
-// startAttempt commits the start of attempt n of r, a retry in the same
-// turn.
 func (h *Harness) startAttempt(r run, n int) error {
 	_, err := h.db.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli())
 	return err
 }
 
-// startTurn commits the start of attempt n of r, the first of a new turn,
-// with every input waiting on r joined after attempt n-1, whose tool results
-// they follow, and returns those inputs as they waited. An input Send
-// commits at the same moment either joins here or waits for the next turn:
-// the two commits do not overlap. If the user has stopped r since its
-// goroutine last read it, startTurn commits nothing, and the next step
-// finishes the abort, dropping the inputs.
 func (h *Harness) startTurn(r run, n int) ([]input, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
@@ -308,16 +265,7 @@ func (h *Harness) startTurn(r run, n int) ([]input, error) {
 	return joined, tx.Commit()
 }
 
-// endAttempt records how attempt n ended in one commit, with its tool calls,
-// and reports whether the run ended with it. With a nonzero retryAt another
-// attempt follows; a message that stopped with tool calls goes on to run
-// them. Otherwise the run ends, and its waiting inputs are settled in the
-// same commit and returned; a run they start asks the model next. Calls of
-// a message that did not stop never run, even when another attempt
-// follows, so they get results saying so at once: a run can still end with
-// this attempt, and every call in history needs a result. Only msg's opaque
-// data and calls are stored: its text is already in deltas, and text that
-// never reached deltas was never shown.
+// every call in history needs a result.
 func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time, next string) (ended bool, settled []input, err error) {
 	now := h.now().UnixMilli()
 	var why, kind sql.NullString
@@ -382,9 +330,6 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 	return ended, settled, nil
 }
 
-// endRun ends r between attempts or after its tool calls, with failure as
-// the reason when no attempt gives one. Its waiting inputs are dropped and
-// returned.
 func (h *Harness) endRun(r run, reason model.StopReason, failure string) ([]input, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
@@ -412,18 +357,12 @@ func abortRequested(q querier, r run) (bool, error) {
 	return aborting, err
 }
 
-// requestAbort commits the mark that the user stopped r. Committing it again
-// keeps the first time.
 func (h *Harness) requestAbort(r run) error {
 	_, err := h.db.Exec(`UPDATE run_control SET abort_requested_ms = ? WHERE run_id = ? AND abort_requested_ms IS NULL`,
 		h.now().UnixMilli(), r.id)
 	return err
 }
 
-// abortOpenRun commits the mark that the user stopped conversation id's
-// unfinished run, and returns the run's ID, or 0 when no run is unfinished.
-// One statement picks the run and marks it, so an answer that ends one run
-// and starts the next cannot commit in between.
 func (h *Harness) abortOpenRun(id ID) (int64, error) {
 	var run int64
 	err := h.db.QueryRow(`
@@ -436,8 +375,6 @@ func (h *Harness) abortOpenRun(id ID) (int64, error) {
 	return run, err
 }
 
-// startToolRuns commits the intent of every job in one commit: a new run of
-// each call, with its tool's declarations now.
 func (h *Harness) startToolRuns(r run, attempt int, jobs []*job) error {
 	now := h.now().UnixMilli()
 	tx, err := h.db.Begin()
@@ -460,8 +397,6 @@ func (h *Harness) startToolRuns(r run, attempt int, jobs []*job) error {
 	return nil
 }
 
-// storeOutputs commits the output of every job that has new output, in one
-// commit.
 func (h *Harness) storeOutputs(r run, attempt int, jobs []*job) error {
 	tx, err := h.db.Begin()
 	if err != nil {
@@ -495,7 +430,6 @@ func (h *Harness) storeOutputs(r run, attempt int, jobs []*job) error {
 	return nil
 }
 
-// endToolRun commits a job's last output and its result in one commit.
 func (h *Harness) endToolRun(r run, attempt int, j *job, res model.ToolResultMessage) error {
 	o := j.buf.Output()
 	tx, err := h.db.Begin()
@@ -519,7 +453,6 @@ func (h *Harness) endToolRun(r run, attempt int, j *job, res model.ToolResultMes
 	return nil
 }
 
-// storeResult commits the result of a call that never ran.
 func (h *Harness) storeResult(r run, attempt, part int, res model.ToolResultMessage) error {
 	return setResult(h.db, r, attempt, part, res)
 }
@@ -530,10 +463,6 @@ func setResult(q querier, r run, attempt, part int, res model.ToolResultMessage)
 	return err
 }
 
-// finishAbort ends r, which the user stopped, in one commit: each call of
-// its last attempt without a result gets an aborted result holding the
-// output stored for it, the run ends as aborted, and its waiting inputs are
-// dropped. It returns those results and inputs.
 func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, []input, error) {
 	s, err := load(h.db, r)
 	if err != nil {
@@ -584,24 +513,13 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, []input, error)
 	return results, settled, nil
 }
 
-// recover settles what a crash or a Close left open in r, in one commit, so
-// that next can go on from it, and gives f the results it gave cut-off
-// calls. It returns the event that ends r when it gives up on the run, after
-// giving f the inputs that waited on it. The caller holds the
-// conversation's lock, so no process is running r.
-//
-// A cut-off attempt fails as interrupted and counts toward the attempt
-// limit, as in M3. A cut-off tool run ends as crashed. Its call runs again
-// only when the tool was replay-safe when the run started and still is now;
-// otherwise it gets an interrupted result with the output stored before the
-// crash. A call cut off maxAttempts times gets an error result instead.
 func (h *Harness) recover(r run, f *frontend) (Event, error) {
 	s, err := load(h.db, r)
 	if err != nil {
 		return nil, err
 	}
 	if s.aborting {
-		return nil, nil // finishAbort settles it, cut-off calls included
+		return nil, nil
 	}
 	i := len(s.attempts) - 1
 	last := s.attempts[i]
@@ -630,10 +548,6 @@ func (h *Harness) recover(r run, f *frontend) (Event, error) {
 	defer tx.Rollback()
 	var results []model.ToolResultMessage
 	for _, c := range last.calls {
-		// A call with a run and no result was cut off: in this run, or in
-		// one an earlier recover marked crashed and let run again before
-		// the next crash. Either way it is decided here, with the tools of
-		// this code.
 		tr, ok := c.lastRun()
 		if c.result != nil || !ok {
 			continue
@@ -659,7 +573,7 @@ func (h *Harness) recover(r run, f *frontend) (Event, error) {
 		case crashes >= maxAttempts:
 			failure = fmt.Errorf("not run again: Iona stopped during this call %d times", crashes)
 		case tr.replay == tool.Safe && have && current.Replay == tool.Safe:
-			continue // it runs again
+			continue
 		default:
 			failure = errCallInterrupted
 		}
@@ -688,7 +602,7 @@ func load(q querier, r run) (runState, error) {
 		return runState{}, fmt.Errorf("read run %d: %w", r.ordinal, err)
 	}
 
-	byNumber := map[int]int{} // attempt number -> index in s.attempts
+	byNumber := map[int]int{}
 	err = each(q, func(rows *sql.Rows) error {
 		var a attemptState
 		var reason, failure, kind sql.NullString
@@ -770,15 +684,12 @@ func keepName(k tool.Keep) string {
 	return "head"
 }
 
-// storedRun is a run as history and Read list them.
 type storedRun struct {
 	run
-	reason  model.StopReason // empty while unfinished
+	reason  model.StopReason
 	failure string
 }
 
-// runs returns the runs of conversation id that w picks, up to ordinal
-// through, in order.
 func runs(q querier, id ID, w Window, through int) ([]storedRun, error) {
 	last := w.Last
 	if last == 0 {
@@ -801,7 +712,6 @@ func runs(q querier, id ID, w Window, through int) ([]storedRun, error) {
 	return list, err
 }
 
-// inputs returns run's inputs in the order they were sent.
 func inputs(q querier, run int64) ([]input, error) {
 	var list []input
 	err := each(q, func(rows *sql.Rows) error {
@@ -817,8 +727,6 @@ func inputs(q querier, run int64) ([]input, error) {
 	return list, err
 }
 
-// joinedAfter returns the inputs in list that joined after attempt n, or
-// before the first turn when n is 0.
 func joinedAfter(list []input, n int) []input {
 	var joined []input
 	for _, in := range list {
@@ -829,7 +737,6 @@ func joinedAfter(list []input, n int) []input {
 	return joined
 }
 
-// storedInputs returns list as Read gives it to a frontend.
 func storedInputs(list []input) []Input {
 	var out []Input
 	for _, in := range list {
@@ -838,11 +745,6 @@ func storedInputs(list []input) []Input {
 	return out
 }
 
-// history returns the messages to send for r: every earlier run, then r so
-// far. A run sends the inputs that joined before its first turn, then for
-// each turn the turn's last attempt, the results of its calls, and the inputs
-// that joined after them. Failed attempts of a turn are never sent, and
-// neither are inputs that did not join.
 func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 	list, err := runs(h.db, id, Window{}, r.ordinal)
 	if err != nil {
@@ -866,7 +768,7 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 			if !a.closesTurn() && !final {
 				continue
 			}
-			reason := sr.reason // the last attempt ended the way the run did
+			reason := sr.reason
 			if a.closesTurn() {
 				reason = model.Stop
 			}

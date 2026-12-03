@@ -19,16 +19,10 @@ import (
 	"github.com/avienor/iona/tool"
 )
 
-// crashDirEnv tells the test binary to act as a process that crashes: see
-// TestMain.
 const crashDirEnv = "IONA_TEST_CRASH_DIR"
 
-// shownBeforeCrash is the text the crashing process shows, in three deltas.
 var shownBeforeCrash = []string{"one ", "two ", "three "}
 
-// TestMain runs the tests, unless crashDirEnv is set: then the binary asks a
-// question in that directory, prints the conversation's ID and the answer's
-// deltas, and hangs until it is killed.
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(crashDirEnv); dir != "" {
 		if os.Getenv(crashSteerEnv) != "" {
@@ -45,24 +39,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// crashToolEnv, with crashDirEnv, tells the test binary to act as a process
-// that crashes in a tool call: see callAndHang.
 const crashToolEnv = "IONA_TEST_CRASH_TOOL"
 
-// callAndHang asks a question in dir, which is also where tools run, whose
-// answer calls the tool name. The call writes "before", and the process
-// prints the conversation's ID and then the output once it is committed,
-// and hangs in the call until it is killed. A bash call is the built-in
-// one: its command also stores its process group in "pid" and adds a line
-// to "runs" each time it runs. The built-in read ends too soon to be killed
-// in, so a read call is a stand-in that is replay-safe, as read is.
 func callAndHang(dir, name string) {
 	t := tool.Bash
 	args := `{"command": "echo $$ > pid; echo ran >> runs; echo before; sleep 60", "timeout": null}`
 	if name == "read" {
 		t = tool.Tool{Name: name, Replay: tool.Safe, Run: func(_ context.Context, _ tool.Env, _ json.RawMessage, out io.Writer) error {
 			io.WriteString(out, "before\n")
-			select {} // never returns: the process is killed in the call
+			select {}
 		}}
 		args = `{"path": "notes.txt", "offset": null, "limit": null}`
 	}
@@ -73,21 +58,14 @@ func callAndHang(dir, name string) {
 		os.Exit(2)
 	}
 	printEvents(h, "Go.")
-	os.Exit(3) // unreachable: the call never returns
+	os.Exit(3)
 }
 
-// crashSteerEnv, with crashDirEnv, tells the test binary to act as a process
-// that crashes after a steer is committed and before it joins: see
-// steerAndHang.
 const crashSteerEnv = "IONA_TEST_CRASH_STEER"
 
-// steerAndHang asks a question in dir whose answer calls a tool that never
-// returns. During the call it sends a steer, prints the conversation's ID
-// once the steer is reported as queued, so committed, and hangs until it is
-// killed.
 func steerAndHang(dir string) {
 	hang := tool.Tool{Name: "hang", Replay: tool.Unsafe, Run: func(context.Context, tool.Env, json.RawMessage, io.Writer) error {
-		select {} // never returns: the process is killed in the call
+		select {}
 	}}
 	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "hang", "{}")}}}}
 	h, err := Open(dir, m, Config{Tools: []tool.Tool{hang}})
@@ -111,7 +89,7 @@ func steerAndHang(dir string) {
 		}
 	}
 	fmt.Fprintln(os.Stderr, err)
-	os.Exit(2) // the call never returns, unless something failed
+	os.Exit(2)
 }
 
 func askAndHang(dir string) {
@@ -121,12 +99,9 @@ func askAndHang(dir string) {
 		os.Exit(2)
 	}
 	printEvents(h, "Count to three.")
-	os.Exit(3) // unreachable: hangingModel never returns
+	os.Exit(3)
 }
 
-// printEvents sends text in a new conversation, prints the conversation's
-// ID, and then prints the model's text and the calls' output as they are
-// shown, until the process is killed.
 func printEvents(h *Harness, text string) {
 	c, err := h.Open(ID{}, "gpt-a")
 	if err == nil {
@@ -159,8 +134,6 @@ func (hangingModel) Turn(ctx context.Context, req model.Request, onText func(mod
 	return model.Message{}, nil
 }
 
-// A process killed with SIGKILL mid-answer leaves every character it showed
-// stored, and its lock free: another process resumes the run.
 func TestResumeAfterSIGKILL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a process")
@@ -192,7 +165,7 @@ func TestResumeAfterSIGKILL(t *testing.T) {
 	if _, err := io.ReadFull(r, shown); err != nil {
 		t.Fatalf("read the shown text: %v", err)
 	}
-	if err := cmd.Process.Kill(); err != nil { // SIGKILL
+	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	cmd.Wait()
@@ -219,10 +192,6 @@ func TestResumeAfterSIGKILL(t *testing.T) {
 	}
 }
 
-// A process killed with SIGKILL in a tool call leaves the call's intent and
-// the output it showed. Another process resumes the run with the built-in
-// tools: a read runs again, and a bash call is not run again but reaches
-// the model as interrupted, with that output.
 func TestResumeAfterSIGKILLInACall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a process")
@@ -254,7 +223,7 @@ func TestResumeAfterSIGKILLInACall(t *testing.T) {
 			if shown, err := r.ReadString('\n'); err != nil || shown != "before\n" {
 				t.Fatalf("read the shown output: %q, %v", shown, err)
 			}
-			if err := cmd.Process.Kill(); err != nil { // SIGKILL
+			if err := cmd.Process.Kill(); err != nil {
 				t.Fatal(err)
 			}
 			cmd.Wait()
@@ -293,9 +262,6 @@ func TestResumeAfterSIGKILLInACall(t *testing.T) {
 	}
 }
 
-// A process killed after a steer was committed, while it waited for the
-// tool round to end, loses nothing: the resumed run reports the steer as
-// waiting, and it joins after the cut-off call's result.
 func TestSteerSurvivesSIGKILL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts a process")
@@ -321,7 +287,7 @@ func TestSteerSurvivesSIGKILL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Process.Kill(); err != nil { // SIGKILL
+	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	cmd.Wait()

@@ -11,23 +11,19 @@ import (
 	"time"
 )
 
-// This file holds the Responses API's JSON. Nothing in it is exported: the
-// rest of Iona sees only the types in message.go (ADR-0002).
-
-// wireRequest is the body of POST /responses. It lists every field Iona
-// sends; the plan-usage docs reject several others, so there is no way to
-// add one from outside.
+// wireRequest lists every field Iona sends; the plan-usage docs reject
+// several others.
 type wireRequest struct {
 	Model        string     `json:"model"`
 	Instructions string     `json:"instructions,omitempty"`
 	Input        []any      `json:"input"`
 	Tools        []wireTool `json:"tools,omitempty"`
-	Store        bool       `json:"store"` // always false: OpenAI keeps nothing
+	Store        bool       `json:"store"`
 	Stream       bool       `json:"stream"`
 }
 
 type wireTool struct {
-	Type        string          `json:"type"` // "function"
+	Type        string          `json:"type"`
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Parameters  json.RawMessage `json:"parameters"`
@@ -35,7 +31,7 @@ type wireTool struct {
 }
 
 type functionCall struct {
-	Type      string `json:"type"` // "function_call"
+	Type      string `json:"type"`
 	ID        string `json:"id,omitempty"`
 	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
@@ -44,13 +40,13 @@ type functionCall struct {
 }
 
 type functionCallOutput struct {
-	Type   string `json:"type"` // "function_call_output"
+	Type   string `json:"type"`
 	CallID string `json:"call_id"`
 	Output string `json:"output"`
 }
 
 type inputMessage struct {
-	Type    string     `json:"type"` // "message"
+	Type    string     `json:"type"`
 	Role    model.Role `json:"role"`
 	ID      string     `json:"id,omitempty"`
 	Phase   string     `json:"phase,omitempty"`
@@ -59,18 +55,18 @@ type inputMessage struct {
 }
 
 type inputText struct {
-	Type string `json:"type"` // "input_text"
+	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
 type outputText struct {
-	Type        string `json:"type"` // "output_text"
+	Type        string `json:"type"`
 	Text        string `json:"text"`
 	Annotations []any  `json:"annotations"`
 }
 
-// encodeRequest turns req into the body of POST /responses. Every message
-// goes into input, since store:false means OpenAI remembers no earlier turn.
+// Every message goes into input, since store:false means OpenAI remembers
+// no earlier turn.
 func encodeRequest(req model.Request) ([]byte, error) {
 	if req.Model == "" {
 		return nil, errors.New("no model")
@@ -85,7 +81,7 @@ func encodeRequest(req model.Request) ([]byte, error) {
 		case model.Message:
 			var now time.Time
 			if i == len(req.Messages)-1 {
-				now = req.Now // only the end of the history changes from one request to the next
+				now = req.Now
 			}
 			input = append(input, encodeMessage(m, now)...)
 		case model.ToolResultMessage:
@@ -94,8 +90,6 @@ func encodeRequest(req model.Request) ([]byte, error) {
 	}
 	var tools []wireTool
 	for _, t := range req.Tools {
-		// Strict: the live check used it, and it makes the model's arguments
-		// match the schema.
 		tools = append(tools, wireTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Parameters, Strict: true})
 	}
 	return json.Marshal(wireRequest{
@@ -108,13 +102,8 @@ func encodeRequest(req model.Request) ([]byte, error) {
 	})
 }
 
-// timeLayout is how a time reads to the model.
 const timeLayout = "2006-01-02 Mon 15:04 -07:00"
 
-// encodeMessage turns a checked message into input items. A user message is
-// one item: its sent time, its text, and now when now is not zero. An
-// assistant message is one item per part, because each part came from its
-// own output item and goes back as that item.
 func encodeMessage(m model.Message, now time.Time) []any {
 	if m.Role == model.RoleUser {
 		content := make([]inputText, 0, len(m.Content)+2)
@@ -133,7 +122,7 @@ func encodeMessage(m model.Message, now time.Time) []any {
 	items := make([]any, 0, len(m.Content))
 	for _, p := range m.Content {
 		if c, ok := p.(model.ToolCall); ok {
-			o, _ := parseOpaque(c.Opaque) // checked; the API takes a call without its item ID
+			o, _ := parseOpaque(c.Opaque) // the API takes a call without its item ID
 			items = append(items, functionCall{
 				Type: "function_call", ID: o.ID, CallID: c.ID, Name: c.Name, Arguments: c.Arguments, Status: "completed",
 			})
@@ -142,8 +131,6 @@ func encodeMessage(m model.Message, now time.Time) []any {
 		t := p.(model.Text)
 		o, err := parseOpaque(t.Opaque)
 		if err != nil || o.ID == "" {
-			// Text that never got its output item, such as an answer cut off
-			// mid-stream, goes back as plain assistant text.
 			items = append(items, inputMessage{Type: "message", Role: model.RoleAssistant, Content: t.Text})
 			continue
 		}
@@ -155,9 +142,8 @@ func encodeMessage(m model.Message, now time.Time) []any {
 	return items
 }
 
-// opaque is what Text.Opaque and ToolCall.Opaque hold: the output item the
-// part came from. pi keeps the same two fields: the phase tells the model
-// whether text was commentary or its final answer. A tool call has no phase.
+// The phase tells the model whether text was commentary or its final
+// answer. A tool call has no phase.
 type opaque struct {
 	V     int    `json:"v"`
 	ID    string `json:"id"`
@@ -168,11 +154,10 @@ func encodeOpaque(id, phase string) string {
 	if id == "" {
 		return ""
 	}
-	data, _ := json.Marshal(opaque{V: 1, ID: id, Phase: phase}) // cannot fail
+	data, _ := json.Marshal(opaque{V: 1, ID: id, Phase: phase})
 	return string(data)
 }
 
-// parseOpaque reads s, written by encodeOpaque. An empty s is no data.
 func parseOpaque(s string) (opaque, error) {
 	if s == "" {
 		return opaque{}, nil
@@ -184,9 +169,9 @@ func parseOpaque(s string) (opaque, error) {
 	return o, nil
 }
 
-// requestID returns the ID the server gave the request. Plan-usage requests
-// carry it in X-Oai-Request-Id (seen on the live API; the docs name no
-// header); X-Request-Id is where the rest of the OpenAI API puts it.
+// Plan-usage requests carry it in X-Oai-Request-Id (seen on the live API;
+// the docs name no header); X-Request-Id is where the rest of the OpenAI
+// API puts it.
 func requestID(h http.Header) string {
 	if id := h.Get("X-Oai-Request-Id"); id != "" {
 		return id
@@ -194,17 +179,14 @@ func requestID(h http.Header) string {
 	return h.Get("X-Request-Id")
 }
 
-// wireError is the error object of a Responses error, before or during the
-// stream.
 type wireError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Param   string `json:"param"` // null decodes to ""
 }
 
-// refused reads the body of a response whose status is not 2xx. The body is
-// either {"error": {...}} or, from the plan-usage admission layer,
-// {"detail": "..."}; anything else becomes the message as it is.
+// The body is either {"error": {...}} or, from the plan-usage admission
+// layer, {"detail": "..."}.
 func refused(resp *http.Response) *Error {
 	e := &Error{HTTPStatus: resp.StatusCode, RequestID: requestID(resp.Header)}
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -227,14 +209,10 @@ func refused(resp *http.Response) *Error {
 	return e
 }
 
-// check reports why history could not have come from Iona, or nil. Turn
-// calls it before sending anything, so a bad history never spends plan usage.
 func check(history []model.HistoryMessage) error {
 	if len(history) == 0 {
 		return errors.New("no messages to send")
 	}
-	// waiting holds the calls of the last assistant message that have no
-	// result yet. Their results must come next, in order.
 	var waiting []model.ToolCall
 	for i, h := range history {
 		switch m := h.(type) {
@@ -277,8 +255,6 @@ func checkMessage(m model.Message) error {
 		switch m.StopReason {
 		case model.Stop, model.StopError, model.StopAborted:
 		default:
-			// An assistant message may be empty (aborted before any text
-			// came), but it always says how it ended.
 			return fmt.Errorf("assistant message has stop reason %q", m.StopReason)
 		}
 		if m.Model == "" {

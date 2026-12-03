@@ -12,9 +12,6 @@ import (
 	"github.com/avienor/iona/model"
 )
 
-// A run a crash cut off goes on when its conversation is opened. The
-// cut-off attempt is kept, failed as interrupted, and the next one starts
-// after its backoff.
 func TestResumeAfterCrash(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, crash: true},
@@ -49,8 +46,6 @@ func TestResumeAfterCrash(t *testing.T) {
 	}
 }
 
-// A process that died while it waited to retry left the retry time stored:
-// the run waits only for what is left of it.
 func TestResumeWaitsOnlyWhatIsLeft(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{reason: model.StopError, err: errBroken},
@@ -78,9 +73,6 @@ func TestResumeWaitsOnlyWhatIsLeft(t *testing.T) {
 	}
 }
 
-// An abort that comes after the retry time has passed still ends the run as
-// aborted: it does not start an attempt, and the cut-off answer stays the
-// run's answer.
 func TestAbortAfterBackoff(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa")}, reason: model.StopError, err: errBroken},
@@ -114,8 +106,6 @@ func TestAbortAfterBackoff(t *testing.T) {
 	}
 }
 
-// Five crashes in a row use up the turn's attempts: the fifth resume ends
-// the run with an error, and the conversation can go on.
 func TestResumeGivesUpAfterFiveCrashes(t *testing.T) {
 	m := &fakeModel{}
 	for range 5 {
@@ -141,8 +131,6 @@ func TestResumeGivesUpAfterFiveCrashes(t *testing.T) {
 	}
 }
 
-// An input waiting on a run that resuming gives up on is reported as queued,
-// with its text, before it is dropped.
 func TestResumeGivingUpDropsQueuedInput(t *testing.T) {
 	m := &fakeModel{}
 	for range 5 {
@@ -168,8 +156,6 @@ func TestResumeGivingUpDropsQueuedInput(t *testing.T) {
 	})
 }
 
-// Opening a conversation whose runs have all ended, answered or aborted,
-// resumes nothing.
 func TestOpenFindsNothingToResume(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Paris")}},
@@ -194,8 +180,6 @@ func TestOpenFindsNothingToResume(t *testing.T) {
 	}
 }
 
-// While one harness has a conversation open, another one, as another process
-// would, finds it busy, until the first closes it. Read still works.
 func TestConversationBusy(t *testing.T) {
 	dir := t.TempDir()
 	other, err := Open(dir, &fakeModel{}, Config{})

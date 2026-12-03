@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every check a commit must pass. Runs as the pre-commit hook once
+# Runs as the pre-commit hook once
 # `git config core.hooksPath .githooks` is set in the clone.
 set -euo pipefail
 cd "$(dirname "$0")/.."

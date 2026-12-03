@@ -11,15 +11,11 @@ import (
 	"uuid"
 )
 
-// ErrSignedOut means no tokens are stored.
 var ErrSignedOut = errors.New("not signed in; run iona login")
 
-// Store keeps sign-in state in a directory, normally ~/.iona:
+// Store keeps sign-in state in a directory:
 //
 //	auth.json  the tokens, readable only by the user
-//	client-id  the client OpenAI issued, kept across sign-outs
-//	host-id    the ext_agent_host_id, kept across sign-outs
-//	auth.lock  held while the tokens are refreshed or revoked
 type Store struct {
 	dir string
 }
@@ -71,8 +67,6 @@ func (s Store) Tokens() (Tokens, error) {
 	return t, nil
 }
 
-// ClientID returns the client OpenAI issued at the last sign-in, or "" if
-// Iona has never signed in.
 func (s Store) ClientID() (string, error) {
 	data, err := os.ReadFile(filepath.Join(s.dir, "client-id"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -81,8 +75,6 @@ func (s Store) ClientID() (string, error) {
 	return strings.TrimSpace(string(data)), err
 }
 
-// saveTokens replaces the stored tokens. The caller holds the lock. Only
-// login writes client-id, since a refresh never changes the client.
 func (s Store) saveTokens(t Tokens) error {
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
@@ -93,8 +85,7 @@ func (s Store) saveTokens(t Tokens) error {
 
 // write replaces a file in the store atomically: it writes a temporary file
 // next to it and renames that over the old one, so a crash mid-write leaves
-// either the old file or the new one, never half of each. Files are created
-// readable only by the user, since auth.json holds secrets.
+// either the old file or the new one, never half of each.
 func (s Store) write(name string, data []byte) (err error) {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err

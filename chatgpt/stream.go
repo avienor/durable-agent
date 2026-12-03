@@ -13,8 +13,6 @@ import (
 	"strings"
 )
 
-// event is one Responses stream event. Only the fields Iona reads are
-// listed; which ones are set depends on Type.
 type event struct {
 	Type        string        `json:"type"`
 	OutputIndex int           `json:"output_index"`
@@ -22,7 +20,6 @@ type event struct {
 	Item        *outputItem   `json:"item"`
 	Response    *wireResponse `json:"response"`
 
-	// Set on "error" events.
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Param   string `json:"param"`
@@ -33,12 +30,10 @@ type outputItem struct {
 	Type  string `json:"type"`
 	Phase string `json:"phase"`
 
-	// Set on function_call items.
 	CallID    string `json:"call_id"`
 	Name      string `json:"name"`
 	Arguments string `json:"arguments"`
 
-	// Set on message items.
 	Content []struct {
 		Type    string `json:"type"`
 		Text    string `json:"text"`
@@ -46,7 +41,6 @@ type outputItem struct {
 	} `json:"content"`
 }
 
-// text returns the item's text: its output_text and refusal parts joined.
 func (it outputItem) text() string {
 	var b strings.Builder
 	for _, c := range it.Content {
@@ -63,21 +57,17 @@ type wireResponse struct {
 	} `json:"incomplete_details"`
 }
 
-// answer builds the assistant message from the stream as it arrives, so the
-// text received so far is there whenever the stream stops.
 type answer struct {
-	model    string // the slug the request asked for
+	model    string
 	parts    []*outPart
-	byOutput map[int]*outPart // the provider's output_index -> its part
+	byOutput map[int]*outPart
 }
 
-// outPart is one part of the message being built: text, or a tool call once
-// its output item is done.
 type outPart struct {
-	index  int // in the message's Content
+	index  int
 	text   strings.Builder
 	opaque string
-	call   *model.ToolCall // set for a tool call, which has no text
+	call   *model.ToolCall
 }
 
 func (a *answer) message(reason model.StopReason) model.Message {
@@ -92,11 +82,6 @@ func (a *answer) message(reason model.StopReason) model.Message {
 	return m
 }
 
-// part returns the part for the provider's output index, adding it on first
-// use. Iona numbers parts by their place in the message: output items it
-// does not keep, such as reasoning, take no number. A tool call takes its
-// number when its item is done, so a call the stream cut off leaves no gap
-// before the parts that follow.
 func (a *answer) part(output int) *outPart {
 	if p, ok := a.byOutput[output]; ok {
 		return p
@@ -110,9 +95,6 @@ func (a *answer) part(output int) *outPart {
 	return p
 }
 
-// add appends text to the part and then hands it to onText: the message
-// already holds a delta when onText sees it, so a failing onText loses
-// nothing that it was shown.
 func (a *answer) add(p *outPart, text string, onText func(model.TextDelta) error) error {
 	if text == "" {
 		return nil
@@ -127,16 +109,14 @@ func (a *answer) add(p *outPart, text string, onText func(model.TextDelta) error
 	return nil
 }
 
-// read applies the stream's events until the response ends. It returns nil
-// only after response.completed.
+// read returns nil only after response.completed.
 func (a *answer) read(ctx context.Context, resp *http.Response, onText func(model.TextDelta) error) error {
 	requestID := requestID(resp.Header)
 	for data, err := range events(resp.Body) {
 		if err != nil {
 			return fmt.Errorf("%w: %w", model.ErrBrokenStream, err)
 		}
-		// Stop at once on cancel: the body may hold more buffered events,
-		// and onText must not see any of them.
+		// Stop at once on cancel: the body may hold more buffered events.
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -152,8 +132,6 @@ func (a *answer) read(ctx context.Context, resp *http.Response, onText func(mode
 	return fmt.Errorf("%w: it ended before the answer was complete (request ID %s): %w", model.ErrBrokenStream, requestID, io.ErrUnexpectedEOF)
 }
 
-// apply handles one event. done reports that the response has ended; err is
-// nil only when it completed.
 func (a *answer) apply(ev event, requestID string, onText func(model.TextDelta) error) (done bool, err error) {
 	switch ev.Type {
 	case "response.output_item.added":
@@ -168,8 +146,6 @@ func (a *answer) apply(ev event, requestID string, onText func(model.TextDelta) 
 		case ev.Item.Type == "message":
 			return false, a.finish(a.part(ev.OutputIndex), *ev.Item, onText)
 		case ev.Item.Type == "function_call":
-			// Only a whole call becomes a part: its arguments are useless
-			// until they are complete.
 			it := ev.Item
 			a.part(ev.OutputIndex).call = &model.ToolCall{
 				ID: it.CallID, Name: it.Name, Arguments: it.Arguments, Opaque: encodeOpaque(it.ID, ""),
@@ -192,15 +168,11 @@ func (a *answer) apply(ev event, requestID string, onText func(model.TextDelta) 
 	case "error":
 		return true, &Error{HTTPStatus: http.StatusOK, Code: ev.Code, Message: ev.Message, Param: ev.Param, RequestID: requestID}
 	}
-	// Other events (created, in_progress, *.done snapshots) repeat what Iona
-	// already has.
 	return false, nil
 }
 
 // finish completes a part from its output item: the item's full text, and
-// the ID and phase OpenAI needs when the text is sent back. Text the deltas
-// missed still reaches onText. Text that contradicts the deltas is an
-// error, since onText (and in M3, storage) has already seen the deltas.
+// the ID and phase OpenAI needs when the text is sent back.
 func (a *answer) finish(p *outPart, item outputItem, onText func(model.TextDelta) error) error {
 	p.opaque = encodeOpaque(item.ID, item.Phase)
 	full, have := item.text(), p.text.String()
@@ -210,9 +182,8 @@ func (a *answer) finish(p *outPart, item outputItem, onText func(model.TextDelta
 	return a.add(p, full[len(have):], onText)
 }
 
-// events yields the data of each server-sent event in r. An event's data
-// lines are joined with newlines; other fields and comments are skipped. An
-// event cut off by the end of r is dropped.
+// An event's data lines are joined with newlines. An event cut off by the
+// end of r is dropped.
 func events(r io.Reader) iter.Seq2[[]byte, error] {
 	return func(yield func([]byte, error) bool) {
 		sc := bufio.NewScanner(r)

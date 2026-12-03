@@ -8,11 +8,7 @@ import (
 )
 
 var (
-	// errClosed is why a conversation's work stops when its frontend closes
-	// it. Nothing is committed after it, so the run is left as a crash
-	// would leave it.
-	errClosed = errors.New("conversation closed")
-	// errAborted is why a run's work stops when the user stops the run.
+	errClosed  = errors.New("conversation closed")
 	errAborted = errors.New("aborted by the user")
 )
 
@@ -20,33 +16,27 @@ func closed(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), errClosed)
 }
 
-// Conv is a conversation a frontend has open. While it is open, a goroutine
-// of its own runs the conversation's runs and sends what they do on Events.
-// The database is all that goroutine shares with Send and Abort, apart from
-// which run it is driving.
 type Conv struct {
 	h       *Harness
 	id      ID
-	model   string // the slug the runs Send starts ask
+	model   string
 	resumed bool
 	unlock  func()
 
 	events chan Event
-	wake   chan struct{} // room for one signal: Send stored an input
+	wake   chan struct{}
 	ctx    context.Context
-	cancel context.CancelCauseFunc // with errClosed, by Close
-	done   chan struct{}           // closed once the goroutine has stopped
-	err    error                   // why it stopped, if not for Close; read after done
-	once   sync.Once               // releases the lock
+	cancel context.CancelCauseFunc
+	done   chan struct{}
+	err    error
+	once   sync.Once
 
-	// admit lets Close wait for the Sends and Aborts in flight, so that
-	// none commits after the lock is released.
 	admit   sync.RWMutex
-	closing bool // set by Close; Send and Abort then fail
+	closing bool
 
 	mu      sync.Mutex
-	running int64                   // the run the goroutine is driving; 0 between runs
-	stopRun context.CancelCauseFunc // cancels running's work
+	running int64
+	stopRun context.CancelCauseFunc
 }
 
 // Open opens conversation id for a frontend, or a new conversation for the
@@ -65,7 +55,7 @@ func (h *Harness) Open(id ID, slug string) (*Conv, error) {
 		}
 		id = newID()
 	} else if err := exists(h.db, id); err != nil {
-		return nil, err // before lock, which would create a lock file
+		return nil, err
 	}
 	unlock, err := h.lock(id)
 	if err != nil {
@@ -97,25 +87,22 @@ func (h *Harness) Open(id ID, slug string) (*Conv, error) {
 	return c, nil
 }
 
-// ID returns the conversation's ID, which for a new conversation names
-// nothing stored until the first Send.
+// ID for a new conversation names nothing stored until the first Send.
 func (c *Conv) ID() ID { return c.id }
 
 // Resumed reports whether Open found an unfinished run, which the
 // conversation goes on with before anything else.
 func (c *Conv) Resumed() bool { return c.resumed }
 
-// Events returns the channel the conversation's runs report on. It has no
-// buffer: a run waits until the frontend takes each event. It is closed once
-// the conversation's work has stopped, after Close or after a failure that
-// Close then returns.
+// Events has no buffer: a run waits until the frontend takes each event.
+// It is closed once the conversation's work has stopped, after Close or
+// after a failure that Close then returns.
 func (c *Conv) Events() <-chan Event { return c.events }
 
-// Input is what a frontend sends to a conversation: the user's text, when
-// the user sent it, and optionally a key that names it. A conversation
-// stores an input with a given key once, so a frontend that cannot tell
-// whether an earlier Send was stored, such as one that crashed before it
-// marked the message as handled, can send it again.
+// Input is what a frontend sends to a conversation. A conversation stores
+// an input with a given key once, so a frontend that cannot tell whether an
+// earlier Send was stored, such as one that crashed before it marked the
+// message as handled, can send it again.
 type Input struct {
 	Text string
 	Key  string    // empty for an input that needs no key
@@ -147,18 +134,18 @@ func (c *Conv) Send(in Input) (InputID, error) {
 	}
 	select {
 	case c.wake <- struct{}{}:
-	default: // a signal is already waiting, and the goroutine reads the store when it takes it
+	default:
 	}
 	return id, nil
 }
 
-// Abort stops the run going on, as Ctrl-C does: the run ends as aborted,
-// and its events end with RunAborted. The mark that the user stopped it is
-// committed before anything stops, so a crash in between still ends the run
-// as aborted, and a run that has not started its work yet ends at its
-// start. An answer the model had finished before the mark committed is not
-// undone: the run ends as answered, but the inputs waiting on it are
-// dropped. With no run going on, Abort does nothing.
+// Abort stops the run going on: the run ends as aborted, and its events
+// end with RunAborted. The mark that the user stopped it is committed
+// before anything stops, so a crash in between still ends the run as
+// aborted, and a run that has not started its work yet ends at its start.
+// An answer the model had finished before the mark committed is not undone:
+// the run ends as answered, but the inputs waiting on it are dropped. With
+// no run going on, Abort does nothing.
 func (c *Conv) Abort() error {
 	c.admit.RLock()
 	defer c.admit.RUnlock()
@@ -193,8 +180,6 @@ func (c *Conv) Close() error {
 	return c.err
 }
 
-// loop runs the conversation's runs until it is closed: first the
-// unfinished run Open found, if any, then each run an input starts.
 func (c *Conv) loop(resume run) {
 	defer close(c.done)
 	defer close(c.events)
@@ -210,8 +195,6 @@ func (c *Conv) work(resume run) error {
 		}
 	}
 	for {
-		// An answer can start the next run itself, with the inputs that
-		// waited on it, so the store is read before waiting for a Send.
 		r, found, err := c.h.openRun(c.id)
 		if err != nil {
 			return err
@@ -230,8 +213,6 @@ func (c *Conv) work(resume run) error {
 	}
 }
 
-// goOn drives r until it ends, and reports how it ended. A run Open found is
-// recovered first. A run an input started reports its inputs as joined.
 func (c *Conv) goOn(r run, resumed bool) error {
 	ctx, stop := context.WithCancelCause(c.ctx)
 	defer stop(nil)
@@ -264,8 +245,6 @@ func (c *Conv) goOn(r run, resumed bool) error {
 	return c.emit(end)
 }
 
-// emit gives ev to the frontend, and waits until it takes it or the
-// conversation is closed.
 func (c *Conv) emit(ev Event) error {
 	select {
 	case c.events <- ev:
@@ -276,17 +255,12 @@ func (c *Conv) emit(ev Event) error {
 }
 
 type frontend struct {
-	emit func(Event) error
-	// wake fires when Send has stored an input, so that a run waiting on
-	// its tools or its backoff reports the input at once. A signal missed
-	// only delays the report to the next step, which reads the store.
+	emit   func(Event) error
 	wake   <-chan struct{}
-	queued int64  // the last input reported as queued
-	model  string // the slug a run the waiting inputs start asks, as Send's runs do
+	queued int64
+	model  string
 }
 
-// reportQueued gives f an InputQueued for each input waiting on r that it
-// has not been given one for.
 func (h *Harness) reportQueued(r run, f *frontend) error {
 	ins, err := inputs(h.db, r.id)
 	if err != nil {
@@ -295,9 +269,6 @@ func (h *Harness) reportQueued(r run, f *frontend) error {
 	return f.queue(ins)
 }
 
-// queue gives f an InputQueued for each waiting input in ins that it has not
-// been given one for. A commit that settles inputs returns them as they
-// waited, so f hears of one sent after its last read and before that commit.
 func (f *frontend) queue(ins []input) error {
 	for _, in := range ins {
 		if in.state != inputWaiting || in.id <= f.queued {
@@ -311,8 +282,6 @@ func (f *frontend) queue(ins []input) error {
 	return nil
 }
 
-// reportJoined gives emit an InputJoined for each input of r that joined
-// after attempt n, or before the first turn when n is 0.
 func (h *Harness) reportJoined(r run, n int, emit func(Event) error) error {
 	return h.reportInputs(r, emit, func(in input) Event {
 		if in.state != inputJoined || in.after != n {

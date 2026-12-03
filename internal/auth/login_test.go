@@ -19,8 +19,6 @@ import (
 const grantedReply = `{"access_token":"at","refresh_token":"rt","id_token":"it","token_type":"Bearer",` +
 	`"expires_in":3600,"scope":"openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"}`
 
-// tokenServer fakes OpenAI's token endpoint. It answers every request with
-// reply and sends the form it received to the returned channel.
 func tokenServer(t *testing.T, reply string) (*httptest.Server, <-chan url.Values) {
 	forms := make(chan url.Values, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -43,8 +41,6 @@ func query(t *testing.T, rawURL string) url.Values {
 	return u.Query()
 }
 
-// callback plays the browser coming back to Iona after sign-in, and returns
-// the status code Iona answered with.
 func callback(t *testing.T, redirectURI string, params url.Values) int {
 	resp, err := http.Get(redirectURI + "?" + params.Encode())
 	if err != nil {
@@ -61,8 +57,6 @@ func approve(t *testing.T, authURL string) {
 	})
 }
 
-// registered returns a store that signed in before with clientID and has
-// since signed out.
 func registered(t *testing.T, clientID string) Store {
 	s := NewStore(t.TempDir())
 	if err := s.write("client-id", []byte(clientID+"\n")); err != nil {
@@ -72,7 +66,7 @@ func registered(t *testing.T, clientID string) Store {
 }
 
 func TestLogin(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "iona") // does not exist yet
+	dir := filepath.Join(t.TempDir(), "iona")
 	s := NewStore(dir)
 	srv, forms := tokenServer(t, grantedReply)
 	var auth url.Values
@@ -163,7 +157,6 @@ func TestLoginDenied(t *testing.T) {
 			callback(t, q.Get("redirect_uri"), url.Values{"state": {q.Get("state")}, "error": {"access_denied"}})
 		},
 	}
-	// No token server: a denied sign-in must not reach the token endpoint.
 	err := s.login(t.Context(), opts, "127.0.0.1:0", "http://127.0.0.1:1/unreachable")
 	if err == nil || !strings.Contains(err.Error(), "access_denied") {
 		t.Errorf("login() error = %v, want access_denied", err)
@@ -185,7 +178,6 @@ func TestLoginWithoutPlanUsage(t *testing.T) {
 	if _, err := s.Tokens(); !errors.Is(err, ErrSignedOut) {
 		t.Errorf("after a failed sign-in, Tokens() error = %v, want ErrSignedOut", err)
 	}
-	// The client was registered all the same, so the next attempt must reuse it.
 	if got, err := s.ClientID(); err != nil || got != "oaiapp_test" {
 		t.Errorf("after a failed sign-in, ClientID() = %q, %v; want oaiapp_test", got, err)
 	}
@@ -243,7 +235,6 @@ func TestLoginAgainRejectsAnotherClient(t *testing.T) {
 func TestLoginStoresUnderTheLock(t *testing.T) {
 	s := NewStore(t.TempDir())
 	srv, _ := tokenServer(t, grantedReply)
-	// Another process, such as a logout, holds the lock.
 	held, release := make(chan struct{}), make(chan struct{})
 	go NewStore(s.dir).withLock(context.Background(), func() error {
 		close(held)

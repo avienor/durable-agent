@@ -6,8 +6,6 @@ import (
 	"time"
 )
 
-// Request is what one turn sends: the whole history and the tools the model
-// may call.
 type Request struct {
 	Model        string
 	Instructions string
@@ -19,9 +17,8 @@ type Request struct {
 	Now time.Time
 }
 
-// ToolSpec declares a tool to the model. Parameters is a JSON schema for
-// the arguments in strict form: every property required, none added, and
-// an optional one typed as nullable.
+// Parameters is a JSON schema for the arguments in strict form: every
+// property required, none added, and an optional one typed as nullable.
 type ToolSpec struct {
 	Name        string
 	Description string

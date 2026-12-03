@@ -19,9 +19,6 @@ func assistant(slug string, reason model.StopReason, parts ...model.Text) model.
 	return msg
 }
 
-// A follow-up sends the whole conversation, with each answer as it was
-// stored: its text and the opaque data OpenAI needs back. Without a model,
-// a conversation asks the one its last run asked.
 func TestSendContinuesConversation(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris"), text(1, "!")}, opaque: []string{"o0", "o1"}},
@@ -35,7 +32,7 @@ func TestSendContinuesConversation(t *testing.T) {
 		t.Fatal("a new conversation has the zero ID")
 	}
 	want := []Event{
-		InputJoined{InputID{1}}, // the database's first input
+		InputJoined{InputID{1}},
 		AttemptStarted{Turn: 1, Attempt: 1},
 		Text{Delta: text(0, "Pa")}, Text{Delta: text(0, "ris")}, Text{Delta: text(1, "!")},
 		RunAnswered{},
@@ -59,7 +56,6 @@ func TestSendContinuesConversation(t *testing.T) {
 	}
 }
 
-// Each delta is in the database before the frontend is given it.
 func TestSendCommitsBeforeShowing(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}}}}
 	h := open(t, m)
@@ -81,8 +77,6 @@ func TestSendCommitsBeforeShowing(t *testing.T) {
 		shown += d.Delta.Text
 		var stored string
 		err := h.db.QueryRow(`SELECT COALESCE(group_concat(text, ''), '') FROM (SELECT text FROM deltas ORDER BY seq)`).Scan(&stored)
-		// The run goes on as soon as an event is taken, so the database may
-		// hold more than was shown by now, never less.
 		if err != nil || !strings.HasPrefix(stored, shown) {
 			t.Errorf("when %q was shown, the database held %q, %v", shown, stored, err)
 		}
@@ -105,8 +99,6 @@ func TestOpenUnknownConversation(t *testing.T) {
 	}
 }
 
-// An answer that did not finish still ends its run, and the next input
-// sends it back as it was cut off.
 func TestSendKeepsCutOffAnswer(t *testing.T) {
 	refused := errors.New("model request failed with HTTP 400: invalid_request")
 	tests := []struct {
@@ -138,8 +130,6 @@ func TestSendKeepsCutOffAnswer(t *testing.T) {
 	}
 }
 
-// Abort while the model streams an answer ends the run as aborted, and the
-// text that arrived before it stays stored.
 func TestAbortMidAnswerKeepsText(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "1, 2")}, hang: true}}}
 	h := open(t, m)
@@ -164,8 +154,6 @@ func TestAbortMidAnswerKeepsText(t *testing.T) {
 	}
 }
 
-// pointerCall returns its tool call as a *model.ToolCall, which satisfies
-// model.Part but is not a part the harness stores.
 type pointerCall struct{}
 
 func (pointerCall) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {
@@ -173,8 +161,6 @@ func (pointerCall) Turn(ctx context.Context, req model.Request, onText func(mode
 	return model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Content: []model.Part{call}}, nil
 }
 
-// A part the harness cannot store fails the run and names the part, instead
-// of ending the run as answered without the call.
 func TestModelPartOfUnknownTypeFailsRun(t *testing.T) {
 	h := open(t, pointerCall{})
 	_, evs := ask(t, h, ID{}, "gpt-a", "Read a.txt.")
@@ -184,10 +170,6 @@ func TestModelPartOfUnknownTypeFailsRun(t *testing.T) {
 	}
 }
 
-// Closing a conversation during a run leaves the run unfinished, as a crash
-// would. Opening the conversation again goes on with it at once: the attempt
-// that Close cut off failed as interrupted, and the next one follows its
-// backoff.
 func TestCloseLeavesRunUnfinished(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}},
@@ -204,7 +186,7 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	}
 	for ev := range c.Events() {
 		if _, ok := ev.(Text); ok {
-			break // "Pa" is shown: leave
+			break
 		}
 	}
 	closeConv(t, c)
@@ -228,15 +210,12 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	}
 }
 
-// Close waits for a Send in flight, so its input is committed while the
-// conversation's lock is still held, and a Send after Close fails.
 func TestCloseWaitsForSend(t *testing.T) {
 	h := open(t, &fakeModel{})
 	c, err := h.Open(ID{}, "gpt-a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Send's commit reads the clock first: hold it there.
 	committing, release := make(chan struct{}), make(chan struct{})
 	now := h.now
 	h.now = func() time.Time {
@@ -274,9 +253,6 @@ func TestCloseWaitsForSend(t *testing.T) {
 	}
 }
 
-// A frontend that crashed before it marked a message as handled sends it
-// again with the same key after the conversation is opened again, and the
-// conversation holds it once.
 func TestSendWithKeyStoresOnce(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris")}}}}
 	h := open(t, m)
@@ -311,8 +287,6 @@ func TestSendWithKeyStoresOnce(t *testing.T) {
 	}
 }
 
-// A frontend finds each input it sent by the key it gave, and each run by
-// its place in the conversation.
 func TestReadGivesKeysAndOrdinals(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Paris")}},
@@ -352,8 +326,6 @@ func TestReadGivesKeysAndOrdinals(t *testing.T) {
 	}
 }
 
-// A frontend reads the newest runs of a conversation that never resets, and
-// reads again from the run that may still change.
 func TestReadWindow(t *testing.T) {
 	m := &fakeModel{}
 	for _, s := range []string{"One", "Two", "Three"} {
@@ -387,8 +359,6 @@ func TestReadWindow(t *testing.T) {
 	}
 }
 
-// iona show reads a conversation while another process holds the
-// database's write lock in the middle of a run.
 func TestReadWhileAnotherProcessWrites(t *testing.T) {
 	dir := t.TempDir()
 	h, err := Open(dir, &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Hi")}}}}, Config{})
@@ -413,8 +383,6 @@ func TestReadWhileAnotherProcessWrites(t *testing.T) {
 	}
 }
 
-// A frontend that read a conversation while a run goes on drops each Text
-// the read already holds: one whose Seq is at most its attempt's Seq.
 func TestTextGivesItsPlaceInRead(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Hi")}},
@@ -456,8 +424,6 @@ func TestTextGivesItsPlaceInRead(t *testing.T) {
 	if !reflect.DeepEqual(texts, want) {
 		t.Fatalf("texts = %+v,\nwant %+v", texts, want)
 	}
-	// The second delta may commit before the read: emit returns once the
-	// first is taken.
 	var held strings.Builder
 	for _, tx := range texts[:read.Seq] {
 		held.WriteString(tx.Delta.Text)
@@ -467,8 +433,6 @@ func TestTextGivesItsPlaceInRead(t *testing.T) {
 	}
 }
 
-// The model is told when the user sent each input: the time the frontend
-// gives, or else the time the input was stored.
 func TestInputCarriesWhenItWasSent(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Morning.")}},
@@ -476,7 +440,7 @@ func TestInputCarriesWhenItWasSent(t *testing.T) {
 	}}
 	h := open(t, m)
 	clk := useClock(h)
-	written := clk.t.Add(-3 * time.Hour) // sent while Iona was not running
+	written := clk.t.Add(-3 * time.Hour)
 
 	c, err := h.Open(ID{}, "gpt-a")
 	if err != nil {
