@@ -1,13 +1,13 @@
 # Iona sends its instructions with every request, and a conversation does not keep them
 
-The instructions tell the model who Iona is. They are a Markdown file built into the `iona` binary, and the harness sends them as the `instructions` field of every request. A conversation does not store them, so a new binary changes the instructions of every conversation from its next turn on.
+The instructions tell the model who Iona is. The host passes them in `durable.Config.Instructions`, and the harness sends them as the `instructions` field of every request. A conversation does not store them, so a host that changes them changes every conversation from its next turn on. The CLI builds them into the `iona` binary from a Markdown file.
 
-Codex stores the base instructions with each thread, and pi durable stores them in each conversation's agent document. Their conversations are many and short, so a stored text only lives as long as a task. An Iona conversation goes on whenever `iona chat -c` continues it, however old it is. Stored instructions would stay in that conversation for good, and a fix to them would never reach it.
+Codex stores the base instructions with each thread, and pi durable stores them in each conversation's agent document. A stored copy needs an update step for each conversation before a fix to the text reaches it. Iona keeps one copy, in the host's `Config`, so a fix reaches every conversation, old ones too.
 
 ## Considered Options
 
 - **A file the user writes in Iona's directory.** The user could change the instructions without a build, but Iona would need a rule for a missing file. The harness takes the text from its host either way, so this stays easy to add.
-- **Store the instructions with each conversation.** A resumed conversation would get the same text it started with, but a conversation the user keeps going would keep its first instructions forever.
+- **Store the instructions with each conversation.** A resumed conversation would get the same text it started with, but a fix would reach an old conversation only through an update step for each one.
 
 ## Consequences
 
