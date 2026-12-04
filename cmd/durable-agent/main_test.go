@@ -10,9 +10,9 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/avienor/iona/chatgpt"
-	"github.com/avienor/iona/durable"
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/chatgpt"
+	"github.com/avienor/durable-agent/durable"
+	"github.com/avienor/durable-agent/model"
 )
 
 type scripted struct{ replies []error }

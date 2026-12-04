@@ -15,15 +15,15 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/avienor/iona/chatgpt"
-	"github.com/avienor/iona/durable"
-	"github.com/avienor/iona/internal/auth"
-	"github.com/avienor/iona/internal/home"
-	"github.com/avienor/iona/model"
-	"github.com/avienor/iona/tool"
+	"github.com/avienor/durable-agent/chatgpt"
+	"github.com/avienor/durable-agent/durable"
+	"github.com/avienor/durable-agent/internal/auth"
+	"github.com/avienor/durable-agent/internal/home"
+	"github.com/avienor/durable-agent/model"
+	"github.com/avienor/durable-agent/tool"
 )
 
-const usage = "usage: iona login | iona logout | iona models | iona chat [-model slug] [-c id] | iona ask [-model slug] [-c id] question | iona show id | iona resume id"
+const usage = "usage: durable-agent login | durable-agent logout | durable-agent models | durable-agent chat [-model slug] [-c id] | durable-agent ask [-model slug] [-c id] question | durable-agent show id | durable-agent resume id"
 
 const defaultModel = "gpt-6.1-sol"
 
@@ -32,7 +32,7 @@ var instructions string
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "iona:", err)
+		fmt.Fprintln(os.Stderr, "durable-agent:", err)
 		os.Exit(1)
 	}
 }
@@ -82,7 +82,7 @@ func login(ctx context.Context) error {
 		return err
 	}
 	err = auth.NewStore(dir).Login(ctx, auth.LoginOptions{
-		AgentName: "Iona",
+		AgentName: "durable-agent",
 		OpenURL:   openBrowser,
 	})
 	if err != nil {
@@ -127,7 +127,7 @@ func models(ctx context.Context) error {
 func ask(ctx context.Context, args []string) (err error) {
 	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the error returned below says it once
-	slug := flags.String("model", "", "the model to ask; iona models lists them. Default: the conversation's last, or "+defaultModel)
+	slug := flags.String("model", "", "the model to ask; durable-agent models lists them. Default: the conversation's last, or "+defaultModel)
 	conv := flags.String("c", "", "the conversation to continue")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
@@ -172,7 +172,7 @@ func askIn(ctx context.Context, h *durable.Harness, c *durable.Conv, question st
 func chat(args []string) (err error) {
 	flags := flag.NewFlagSet("chat", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	slug := flags.String("model", "", "the model to ask; iona models lists them. Default: the conversation's last, or "+defaultModel)
+	slug := flags.String("model", "", "the model to ask; durable-agent models lists them. Default: the conversation's last, or "+defaultModel)
 	conv := flags.String("c", "", "the conversation to continue")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
@@ -242,7 +242,7 @@ func printRuns(c *durable.Conv) error {
 			return err
 		}
 		if err := runErr(ev); err != nil {
-			if err := p.line("iona: " + err.Error()); err != nil {
+			if err := p.line("durable-agent: " + err.Error()); err != nil {
 				return err
 			}
 		}
@@ -262,7 +262,7 @@ func leave(h *durable.Harness, c *durable.Conv, printed <-chan error) error {
 		return err
 	}
 	if open {
-		fmt.Fprintf(os.Stderr, "the run is unfinished; iona chat -c %s goes on with it\n", c.ID())
+		fmt.Fprintf(os.Stderr, "the run is unfinished; durable-agent chat -c %s goes on with it\n", c.ID())
 	}
 	return nil
 }
@@ -351,7 +351,7 @@ func finish(ctx context.Context, h *durable.Harness, c *durable.Conv, p *printer
 func follow(ctx context.Context, c *durable.Conv, p *printer) error {
 	stop := context.AfterFunc(ctx, func() {
 		if err := c.Abort(); err != nil {
-			fmt.Fprintln(os.Stderr, "iona: abort:", err)
+			fmt.Fprintln(os.Stderr, "durable-agent: abort:", err)
 		}
 	})
 	defer stop()
@@ -423,7 +423,7 @@ func show(arg string) error {
 			showCalls(turn.Calls)
 		}
 		if !ok {
-			fmt.Printf("assistant: unfinished; run iona resume %s\n", id)
+			fmt.Printf("assistant: unfinished; run durable-agent resume %s\n", id)
 			for _, in := range r.Waiting {
 				fmt.Printf("  waiting: %s\n", in.Text)
 			}
