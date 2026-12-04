@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avienor/iona/model"
-	"github.com/avienor/iona/tool"
+	"github.com/avienor/durable-agent/model"
+	"github.com/avienor/durable-agent/tool"
 )
 
 var (
@@ -28,7 +28,7 @@ var (
 
 	errInterrupted = errors.New("interrupted: the process stopped before the attempt ended")
 
-	errCallInterrupted = errors.New("interrupted: Iona stopped while this call ran, so it may have had part of its effect")
+	errCallInterrupted = errors.New("interrupted: durable-agent stopped while this call ran, so it may have had part of its effect")
 	errCallAborted     = errors.New("aborted: the user stopped the run")
 	errCallNotRun      = errors.New("not run: the answer that asked for it did not finish")
 )
@@ -92,7 +92,7 @@ func Open(dir string, m Model, cfg Config) (*Harness, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	db, err := openDB(filepath.Join(dir, "iona.db"), func() error { return noneRunning(dir) })
+	db, err := openDB(filepath.Join(dir, "conversations.db"), func() error { return noneRunning(dir) })
 	if err != nil {
 		return nil, err
 	}

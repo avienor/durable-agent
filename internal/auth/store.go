@@ -11,7 +11,7 @@ import (
 	"uuid"
 )
 
-var ErrSignedOut = errors.New("not signed in; run iona login")
+var ErrSignedOut = errors.New("not signed in; run durable-agent login")
 
 // Store keeps sign-in state in a directory:
 //

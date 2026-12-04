@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 )
 
 func TestOpenCreatesThenReopens(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "home", ".iona")
+	dir := filepath.Join(t.TempDir(), "home", ".durable-agent")
 	for i := range 2 {
 		h, err := Open(dir, nil, Config{})
 		if err != nil {
@@ -43,7 +43,7 @@ func TestOpenKeepsDatabaseInDir(t *testing.T) {
 			t.Fatalf("Open(%q): %v", dir, err)
 		}
 		h.Close()
-		if _, err := os.Stat(filepath.Join(dir, "iona.db")); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "conversations.db")); err != nil {
 			t.Errorf("Open(%q) did not put the database in it: %v", dir, err)
 		}
 	}
@@ -61,7 +61,7 @@ func TestOpenRefusesUnknownDatabase(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
+			db, err := sql.Open("sqlite", filepath.Join(dir, "conversations.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -128,7 +128,7 @@ func TestOpenUpgrades(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
+			db, err := sql.Open("sqlite", filepath.Join(dir, "conversations.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -184,7 +184,7 @@ func TestOpenUpgrades(t *testing.T) {
 
 func TestOpenRefusesUpgradeWhileConversationRuns(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sql.Open("sqlite", filepath.Join(dir, "iona.db"))
+	db, err := sql.Open("sqlite", filepath.Join(dir, "conversations.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

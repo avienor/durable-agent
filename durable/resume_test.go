@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 )
 
 func TestResumeAfterCrash(t *testing.T) {

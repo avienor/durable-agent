@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 )
 
 var backoff = []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second}

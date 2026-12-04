@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 )
 
 func assistant(slug string, reason model.StopReason, parts ...model.Text) model.Message {

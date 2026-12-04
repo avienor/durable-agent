@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/avienor/iona/model"
-	"github.com/avienor/iona/tool"
+	"github.com/avienor/durable-agent/model"
+	"github.com/avienor/durable-agent/tool"
 )
 
 type run struct {
@@ -571,7 +571,7 @@ func (h *Harness) recover(r run, f *frontend) (Event, error) {
 		var failure error
 		switch {
 		case crashes >= maxAttempts:
-			failure = fmt.Errorf("not run again: Iona stopped during this call %d times", crashes)
+			failure = fmt.Errorf("not run again: durable-agent stopped during this call %d times", crashes)
 		case tr.replay == tool.Safe && have && current.Replay == tool.Safe:
 			continue
 		default:

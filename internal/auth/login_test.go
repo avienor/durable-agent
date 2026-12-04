@@ -66,12 +66,12 @@ func registered(t *testing.T, clientID string) Store {
 }
 
 func TestLogin(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "iona")
+	dir := filepath.Join(t.TempDir(), "durable-agent")
 	s := NewStore(dir)
 	srv, forms := tokenServer(t, grantedReply)
 	var auth url.Values
 	opts := LoginOptions{
-		AgentName: "Iona",
+		AgentName: "durable-agent",
 		OpenURL: func(rawURL string) {
 			auth = query(t, rawURL)
 			wrong := url.Values{"state": {"someone-else"}, "code": {"x"}, "client_id": {"x"}}
@@ -92,7 +92,7 @@ func TestLogin(t *testing.T) {
 	}
 	for key, want := range map[string]string{
 		"client_id":             registrationClientID,
-		"agent_name_hint":       "Iona",
+		"agent_name_hint":       "durable-agent",
 		"ext_agent_host_id":     hostID,
 		"scope":                 scope,
 		"resource":              resource,
@@ -188,7 +188,7 @@ func TestLoginAgain(t *testing.T) {
 	srv, forms := tokenServer(t, grantedReply)
 	var auth url.Values
 	opts := LoginOptions{
-		AgentName: "Iona",
+		AgentName: "durable-agent",
 		OpenURL: func(rawURL string) {
 			auth = query(t, rawURL)
 			// Signing in again, the callback may leave client_id out.

@@ -3,7 +3,7 @@ package durable
 import (
 	"testing"
 
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 )
 
 // b.TempDir is under $TMPDIR, which is often tmpfs, where fsync costs

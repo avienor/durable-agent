@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 	"io"
 	"net/http"
 	"net/http/httptest"

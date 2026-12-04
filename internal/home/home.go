@@ -5,14 +5,14 @@ import (
 	"path/filepath"
 )
 
-// Dir returns $IONA_HOME, or ~/.iona when it is unset.
+// Dir returns $DURABLE_AGENT_HOME, or ~/.durable-agent when it is unset.
 func Dir() (string, error) {
-	if dir := os.Getenv("IONA_HOME"); dir != "" {
+	if dir := os.Getenv("DURABLE_AGENT_HOME"); dir != "" {
 		return dir, nil
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(userHome, ".iona"), nil
+	return filepath.Join(userHome, ".durable-agent"), nil
 }

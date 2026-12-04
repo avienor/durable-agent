@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/model"
-	"github.com/avienor/iona/tool"
+	"github.com/avienor/durable-agent/model"
+	"github.com/avienor/durable-agent/tool"
 )
 
 func fakeTool(name string, replay tool.Replay, run func(ctx context.Context, args string, out io.Writer) error) tool.Tool {

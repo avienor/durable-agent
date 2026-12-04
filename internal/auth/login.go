@@ -138,7 +138,7 @@ func authorizationURL(opts LoginOptions, redirectURI, state, challenge string) s
 		"state":                 {state},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
-		// The nonce protects the ID token, which Iona does not use to identify
+		// The nonce protects the ID token, which durable-agent does not use to identify
 		// the user yet, but the docs ask for a fresh one on every attempt.
 		"nonce": {rand.Text()},
 	}
@@ -178,14 +178,14 @@ func callbackHandler(state, clientID string, results chan<- callbackResult) http
 			res.err = errors.New("sign-in callback has no issued client ID, so registration did not complete")
 		// Signing in again may leave client_id out, but must not switch clients.
 		case clientID != "" && q.Get("client_id") != "" && q.Get("client_id") != clientID:
-			res.err = fmt.Errorf("sign-in returned client %q, but Iona signed in with %q", q.Get("client_id"), clientID)
+			res.err = fmt.Errorf("sign-in returned client %q, but durable-agent signed in with %q", q.Get("client_id"), clientID)
 		default:
 			res = callbackResult{code: q.Get("code"), clientID: cmp.Or(clientID, q.Get("client_id"))}
 		}
 		if res.err != nil {
 			http.Error(w, res.err.Error(), http.StatusBadRequest)
 		} else {
-			fmt.Fprintln(w, "Signed in to Iona. You can close this window.")
+			fmt.Fprintln(w, "Signed in to durable-agent. You can close this window.")
 		}
 
 		select {

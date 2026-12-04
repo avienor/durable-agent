@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 	"io"
 	"iter"
 	"net/http"

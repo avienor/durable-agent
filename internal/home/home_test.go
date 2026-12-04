@@ -8,13 +8,13 @@ import (
 func TestDir(t *testing.T) {
 	t.Setenv("HOME", "/home/someone")
 
-	t.Setenv("IONA_HOME", "")
-	if got, _ := Dir(); got != filepath.FromSlash("/home/someone/.iona") {
-		t.Errorf("Dir() = %q, want ~/.iona", got)
+	t.Setenv("DURABLE_AGENT_HOME", "")
+	if got, _ := Dir(); got != filepath.FromSlash("/home/someone/.durable-agent") {
+		t.Errorf("Dir() = %q, want ~/.durable-agent", got)
 	}
 
-	t.Setenv("IONA_HOME", "/elsewhere")
+	t.Setenv("DURABLE_AGENT_HOME", "/elsewhere")
 	if got, _ := Dir(); got != "/elsewhere" {
-		t.Errorf("Dir() with IONA_HOME = %q, want /elsewhere", got)
+		t.Errorf("Dir() with DURABLE_AGENT_HOME = %q, want /elsewhere", got)
 	}
 }

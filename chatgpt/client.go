@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 	"io"
 	"net/http"
 	"slices"

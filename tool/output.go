@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 )
 
 // The most of a call's output that is stored and that the model reads.
@@ -122,7 +122,7 @@ func nthNewline(p []byte, n int) int {
 	return at
 }
 
-// Result returns what the model reads for call. Notes from Iona come after
+// Result returns what the model reads for call. Notes from durable-agent come after
 // the output in a <harness> block, since the API has no field for them.
 func Result(call model.ToolCall, out Output, err error) model.ToolResultMessage {
 	var notes []string

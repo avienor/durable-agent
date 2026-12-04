@@ -44,7 +44,7 @@ func (s Store) logout(ctx context.Context, revokeURL string) error {
 		}
 		if revokeErr != nil {
 			return fmt.Errorf("signed out on this computer, but OpenAI did not confirm the sign-in was revoked (%w); "+
-				"to be sure, disconnect Iona in ChatGPT settings", revokeErr)
+				"to be sure, disconnect durable-agent in ChatGPT settings", revokeErr)
 		}
 		return nil
 	})

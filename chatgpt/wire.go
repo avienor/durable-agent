@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 )
 
-// wireRequest lists every field Iona sends; the plan-usage docs reject
+// wireRequest lists every field durable-agent sends; the plan-usage docs reject
 // several others.
 type wireRequest struct {
 	Model        string     `json:"model"`
@@ -164,7 +164,7 @@ func parseOpaque(s string) (opaque, error) {
 	}
 	var o opaque
 	if err := json.Unmarshal([]byte(s), &o); err != nil || o.V != 1 || o.ID == "" {
-		return opaque{}, fmt.Errorf("opaque data %q was not written by this version of Iona", s)
+		return opaque{}, fmt.Errorf("opaque data %q was not written by this version of durable-agent", s)
 	}
 	return o, nil
 }

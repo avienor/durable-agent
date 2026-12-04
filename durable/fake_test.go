@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/model"
+	"github.com/avienor/durable-agent/model"
 )
 
 type fakeModel struct {

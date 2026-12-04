@@ -1,4 +1,4 @@
-module github.com/avienor/iona
+module github.com/avienor/durable-agent
 
 go 1.27.3
 

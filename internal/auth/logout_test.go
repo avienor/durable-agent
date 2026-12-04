@@ -94,7 +94,7 @@ func TestLogoutUnconfirmed(t *testing.T) {
 
 			err := s.logout(t.Context(), srv.URL)
 			if err == nil || errors.Is(err, ErrSignedOut) || !strings.Contains(err.Error(), "ChatGPT settings") {
-				t.Errorf("logout() error = %v, want one telling the user to disconnect Iona", err)
+				t.Errorf("logout() error = %v, want one telling the user to disconnect durable-agent", err)
 			}
 			if n := requests.Load(); n != tc.attempts {
 				t.Errorf("revoke endpoint got %d requests, want %d", n, tc.attempts)

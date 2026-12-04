@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/model"
-	"github.com/avienor/iona/tool"
+	"github.com/avienor/durable-agent/model"
+	"github.com/avienor/durable-agent/tool"
 )
 
-const crashDirEnv = "IONA_TEST_CRASH_DIR"
+const crashDirEnv = "DURABLE_AGENT_TEST_CRASH_DIR"
 
 var shownBeforeCrash = []string{"one ", "two ", "three "}
 
@@ -39,7 +39,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-const crashToolEnv = "IONA_TEST_CRASH_TOOL"
+const crashToolEnv = "DURABLE_AGENT_TEST_CRASH_TOOL"
 
 func callAndHang(dir, name string) {
 	t := tool.Bash
@@ -61,7 +61,7 @@ func callAndHang(dir, name string) {
 	os.Exit(3)
 }
 
-const crashSteerEnv = "IONA_TEST_CRASH_STEER"
+const crashSteerEnv = "DURABLE_AGENT_TEST_CRASH_STEER"
 
 func steerAndHang(dir string) {
 	hang := tool.Tool{Name: "hang", Replay: tool.Unsafe, Run: func(context.Context, tool.Env, json.RawMessage, io.Writer) error {
@@ -228,7 +228,7 @@ func TestResumeAfterSIGKILLInACall(t *testing.T) {
 			}
 			cmd.Wait()
 			if name == "bash" {
-				// A killed Iona cannot stop the command, as ADR-0006 says.
+				// A killed durable-agent cannot stop the command, as ADR-0006 says.
 				data, _ := os.ReadFile(filepath.Join(dir, "pid"))
 				if pgid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
 					t.Cleanup(func() { syscall.Kill(-pgid, syscall.SIGKILL) })

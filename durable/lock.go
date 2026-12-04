@@ -57,7 +57,7 @@ func noneRunning(dir string) error {
 		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return fmt.Errorf("conversation %s is %w: stop the Iona that runs it, such as iona chat, and try again", id, ErrBusy)
+			return fmt.Errorf("conversation %s is %w: stop the durable-agent that runs it, such as durable-agent chat, and try again", id, ErrBusy)
 		}
 		if err != nil {
 			return fmt.Errorf("lock conversation %s: %w", id, err)

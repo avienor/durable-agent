@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avienor/iona/model"
-	"github.com/avienor/iona/tool"
+	"github.com/avienor/durable-agent/model"
+	"github.com/avienor/durable-agent/tool"
 )
 
 func TestRetries(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/avienor/iona/tool"
+	"github.com/avienor/durable-agent/tool"
 )
 
 const outputEvery = 100 * time.Millisecond

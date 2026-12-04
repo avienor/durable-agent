@@ -194,7 +194,7 @@ func ensureSchema(db *sql.DB, path string, busy func() error) error {
 		}
 		return tx.Commit()
 	case version != 0:
-		return fmt.Errorf("%s has schema version %d, and this iona knows only version %d", path, version, schemaVersion)
+		return fmt.Errorf("%s has schema version %d, and this durable-agent knows only version %d", path, version, schemaVersion)
 	}
 
 	// Version 0 is SQLite's default, so only an empty database is new.
@@ -203,7 +203,7 @@ func ensureSchema(db *sql.DB, path string, busy func() error) error {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
 	if objects != 0 {
-		return fmt.Errorf("%s holds tables but no schema version, so Iona did not write it", path)
+		return fmt.Errorf("%s holds tables but no schema version, so durable-agent did not write it", path)
 	}
 	if _, err := tx.Exec(schemaV1); err != nil {
 		return fmt.Errorf("create the schema in %s: %w", path, err)

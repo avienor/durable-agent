@@ -1,6 +1,6 @@
-# Iona
+# durable-agent
 
-Iona is a durable agent harness: it runs conversations with a model and records them so that work survives a crash. These are the words its code and docs use.
+durable-agent is a durable agent harness: it runs conversations with a model and records them so that work survives a crash. These are the words its code and docs use.
 
 ## Language
 
@@ -33,7 +33,7 @@ How an assistant message ended: the model finished it, an error cut it off, or t
 _Avoid_: status, finish reason
 
 **Instructions**:
-The text that tells the model who Iona is and how to answer. It goes with every request and is not part of a conversation.
+The text that tells the model who durable-agent is and how to answer. It goes with every request and is not part of a conversation.
 _Avoid_: system prompt, base instructions
 
 **Tool call**:
