@@ -126,7 +126,7 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 		return run{}, InputID{}, err
 	}
 	if !found {
-		if err := openAttempt(tx, r, 1, now); err != nil {
+		if err := openAttempt(tx, r, 1, now, 0); err != nil {
 			return run{}, InputID{}, err
 		}
 	}
@@ -198,7 +198,7 @@ func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([
 	if err != nil {
 		return nil, err
 	}
-	return waiting, openAttempt(tx, successor, 1, h.now())
+	return waiting, openAttempt(tx, successor, 1, h.now(), 0)
 }
 
 func (h *Harness) lastModel(id ID) (string, error) {
@@ -257,7 +257,7 @@ func (h *Harness) startAttempt(r run, n int) error {
 	return err
 }
 
-func (h *Harness) startTurn(r run, n int) ([]input, error) {
+func (h *Harness) startTurn(r run, n, limit int) ([]input, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
 		return nil, err
@@ -274,14 +274,16 @@ func (h *Harness) startTurn(r run, n int) ([]input, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := openAttempt(tx, r, n, h.now()); err != nil {
+	if err := openAttempt(tx, r, n, h.now(), limit); err != nil {
 		return nil, err
 	}
 	return joined, tx.Commit()
 }
 
-// every call in history needs a result.
-func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time, next string) (ended bool, settled []input, err error) {
+// every call in history needs a result. An answer that took more than limit
+// tokens does not end its run, because a summary follows it. limit 0 is no
+// limit.
+func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time, next string, limit int) (ended bool, settled []input, err error) {
 	now := h.now().UnixMilli()
 	var why, kind sql.NullString
 	if failure != nil {
@@ -299,23 +301,29 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 	}
 	defer tx.Rollback()
 
-	// A summary ends its run only when no message waits for an answer, as
-	// when the user asked for it with nothing going on.
-	var summary, asked bool
-	err = tx.QueryRow(`SELECT compaction IS NOT NULL,
-		EXISTS (SELECT 1 FROM inputs WHERE run_id = ? AND state = 'joined' AND compact = 0)
-		FROM attempts WHERE run_id = ? AND number = ?`, r.id, r.id, n).Scan(&summary, &asked)
+	// A summary ends its run unless a tool round or a message waits for an
+	// answer, so a summary the user asked for with nothing going on ends it,
+	// and so does one after an answer.
+	var summary, waits bool
+	err = tx.QueryRow(`SELECT a.compaction IS NOT NULL,
+		EXISTS (SELECT 1 FROM inputs WHERE run_id = a.run_id AND state = 'joined' AND compact = 0 AND COALESCE(after_attempt, 0) = a.compaction - 1)
+		OR EXISTS (SELECT 1 FROM tool_calls WHERE run_id = a.run_id AND attempt_no = a.compaction - 1)
+		FROM attempts a WHERE a.run_id = ? AND a.number = ?`, r.id, n).Scan(&summary, &waits)
 	if err != nil {
 		return false, nil, err
 	}
+	var compact bool
 	switch {
 	case at.Valid:
 	case msg.StopReason != model.Stop:
 		ended = true
 	case summary:
-		ended = !asked
+		ended = !waits
+	case len(msg.ToolCalls()) > 0:
+	case limit > 0 && msg.Usage.Input+msg.Usage.Output > limit:
+		compact = true
 	default:
-		ended = len(msg.ToolCalls()) == 0
+		ended = true
 	}
 
 	for i, p := range msg.Content {
@@ -349,6 +357,11 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 		now, msg.StopReason, why, kind, at, msg.Usage.Input, msg.Usage.Output, r.id, n)
 	if err != nil {
 		return false, nil, err
+	}
+	if compact {
+		if err := openSummary(tx, r, n+1, h.now(), CompactThreshold, ""); err != nil {
+			return false, nil, err
+		}
 	}
 	if ended {
 		if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = ? WHERE id = ?`, now, msg.StopReason, r.id); err != nil {
@@ -561,7 +574,7 @@ func (h *Harness) recover(r run, f *frontend) (Event, error) {
 		_, nth := s.position(i)
 		msg := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
 		at, retry := h.retryAt(nth, msg, errInterrupted)
-		_, settled, err := h.endAttempt(r, last.n, msg, errInterrupted, at, "")
+		_, settled, err := h.endAttempt(r, last.n, msg, errInterrupted, at, "", 0)
 		if err != nil {
 			return nil, err
 		}
@@ -870,9 +883,9 @@ func activeHistory(q querier, id ID, through run) (summary string, segs []segmen
 				continue
 			}
 			final := sr.reason != "" && i == len(s.attempts)-1
-			if !a.summary() && (a.closesTurn() || final) {
+			if !a.summary() && (s.endsTurn(i) || final) {
 				reason := sr.reason
-				if a.closesTurn() {
+				if s.endsTurn(i) {
 					reason = model.Stop
 				}
 				msg, err := message(q, sr.id, a, sr.model, reason)
@@ -901,11 +914,10 @@ func activeHistory(q querier, id ID, through run) (summary string, segs []segmen
 	return summary, segs, nil
 }
 
-// openAttempt inserts attempt n of r, which starts a turn. When compaction
-// requests joined just before it, it asks for a summary instead, and the
-// same commit pins the turns the summary covers, so that a retry after a
-// crash asks for the same summary.
-func openAttempt(tx *sql.Tx, r run, n int, now time.Time) error {
+// openAttempt inserts attempt n of r, which starts a turn. It asks for a
+// summary instead when compaction requests joined just before it, or when
+// the attempt before it took more than limit tokens. limit 0 is no limit.
+func openAttempt(tx *sql.Tx, r run, n int, now time.Time, limit int) error {
 	var requested bool
 	var focus []string
 	err := each(tx, func(rows *sql.Rows) error {
@@ -922,10 +934,30 @@ func openAttempt(tx *sql.Tx, r run, n int, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if !requested {
-		_, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, now.UnixMilli())
-		return err
+	if requested {
+		return openSummary(tx, r, n, now, CompactManual, strings.Join(focus, "\n"))
 	}
+	if limit > 0 && n > 1 {
+		var turn bool
+		var tokens int
+		err := tx.QueryRow(`SELECT compaction IS NULL, input_tokens + output_tokens FROM attempts WHERE run_id = ? AND number = ?`, r.id, n-1).
+			Scan(&turn, &tokens)
+		if err != nil {
+			return err
+		}
+		// A summary's own tokens say nothing of the history after it.
+		if turn && tokens > limit {
+			return openSummary(tx, r, n, now, CompactThreshold, "")
+		}
+	}
+	_, err = tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, now.UnixMilli())
+	return err
+}
+
+// openSummary inserts attempt n of r as a request for a summary, and pins
+// the turns the summary covers in the same commit, so that a retry after a
+// crash asks for the same summary.
+func openSummary(tx *sql.Tx, r run, n int, now time.Time, reason CompactionReason, focus string) error {
 	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms, compaction) VALUES (?, ?, ?, ?)`, r.id, n, now.UnixMilli(), n); err != nil {
 		return err
 	}
@@ -952,25 +984,26 @@ func openAttempt(tx *sql.Tx, r run, n int, now time.Time) error {
 	if i := cut(tokens, keepTokens); i < len(segs) {
 		kept = segs[i].at
 	}
-	_, err = tx.Exec(`INSERT INTO compactions (run_id, attempt_no, reason, focus, kept_run, kept_after) VALUES (?, ?, 'manual', ?, ?, ?)`,
-		r.id, n, strings.Join(focus, "\n"), kept.run, kept.after)
+	_, err = tx.Exec(`INSERT INTO compactions (run_id, attempt_no, reason, focus, kept_run, kept_after) VALUES (?, ?, ?, ?, ?, ?)`,
+		r.id, n, reason, focus, kept.run, kept.after)
 	return err
 }
 
 // summaryFor asks for the summary of the compaction that attempt
 // compaction of r opened: of the summary before it and the turns before
 // the first turn it keeps.
-func (h *Harness) summaryFor(id ID, r run, compaction int) (model.Request, error) {
+func (h *Harness) summaryFor(id ID, r run, compaction int) (model.Request, CompactionReason, error) {
+	var reason CompactionReason
 	var focus string
 	var kept boundary
-	err := h.db.QueryRow(`SELECT focus, kept_run, kept_after FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, compaction).
-		Scan(&focus, &kept.run, &kept.after)
+	err := h.db.QueryRow(`SELECT reason, focus, kept_run, kept_after FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, compaction).
+		Scan(&reason, &focus, &kept.run, &kept.after)
 	if err != nil {
-		return model.Request{}, err
+		return model.Request{}, "", err
 	}
 	summary, segs, err := activeHistory(h.db, id, r)
 	if err != nil {
-		return model.Request{}, err
+		return model.Request{}, "", err
 	}
 	var msgs []model.HistoryMessage
 	if summary != "" {
@@ -982,7 +1015,7 @@ func (h *Harness) summaryFor(id ID, r run, compaction int) (model.Request, error
 		}
 		msgs = append(msgs, s.msgs...)
 	}
-	return summaryRequest(r.model, msgs, focus), nil
+	return summaryRequest(r.model, msgs, focus), reason, nil
 }
 
 func message(q querier, run int64, a attemptState, slug string, reason model.StopReason) (model.Message, error) {
@@ -1107,7 +1140,7 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 			if a.summary() {
 				if a.n == a.compaction {
 					cp := Compaction{Before: len(out.Turns)}
-					err := tx.QueryRow(`SELECT focus FROM compactions WHERE run_id = ? AND attempt_no = ?`, sr.id, a.n).Scan(&cp.Focus)
+					err := tx.QueryRow(`SELECT reason, focus FROM compactions WHERE run_id = ? AND attempt_no = ?`, sr.id, a.n).Scan(&cp.Reason, &cp.Focus)
 					if err != nil {
 						return Conversation{}, err
 					}
@@ -1119,7 +1152,7 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 				continue
 			}
 			turn.Attempts = append(turn.Attempts, at)
-			if !a.closesTurn() && i < len(s.attempts)-1 {
+			if !s.endsTurn(i) && i < len(s.attempts)-1 {
 				continue
 			}
 			for _, cs := range a.calls {

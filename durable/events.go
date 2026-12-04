@@ -45,7 +45,10 @@ type (
 	InputDropped struct{ Input InputID }
 	// Compacting reports that a request for a summary is about to be sent.
 	// Attempt counts from 1; a later one is a retry.
-	Compacting struct{ Attempt int }
+	Compacting struct {
+		Attempt int
+		Reason  CompactionReason
+	}
 	// Compacted reports a summary that later requests send in place of the
 	// turns it covers.
 	Compacted struct{ Summary string }

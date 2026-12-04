@@ -430,8 +430,8 @@ func show(arg string) error {
 			}
 			showCalls(turn.Calls)
 		}
-		showCompactions(r, len(r.Turns))
 		if r.StopReason == "" {
+			showCompactions(r, len(r.Turns))
 			fmt.Printf("assistant: unfinished; run durable-agent resume %s\n", id)
 			for _, in := range r.Waiting {
 				fmt.Printf("  waiting: %s\n", in.Text)
@@ -442,6 +442,7 @@ func show(arg string) error {
 			fmt.Printf("assistant (%s, %s): %s\n", answer.Model, answer.StopReason, answer.Text())
 			showCalls(r.Turns[len(r.Turns)-1].Calls)
 		}
+		showCompactions(r, len(r.Turns))
 		if r.Failure != "" {
 			fmt.Printf("  run failed: %s\n", r.Failure)
 		}
@@ -457,7 +458,11 @@ func showCompactions(r durable.Run, before int) {
 		if cp.Before != before {
 			continue
 		}
-		fmt.Printf("user: /compact %s\n", cp.Focus)
+		if cp.Reason == durable.CompactThreshold {
+			fmt.Println("compacted: the conversation neared the model's context window")
+		} else {
+			fmt.Printf("user: /compact %s\n", cp.Focus)
+		}
 		for n, a := range cp.Attempts {
 			if a.Failure != "" {
 				fmt.Printf("  attempt %d failed: %s\n", n+1, a.Failure)
@@ -540,10 +545,13 @@ func (p *printer) print(ev durable.Event) error {
 		p.waiting[ev.Input] = text
 		return p.line("waiting: " + text)
 	case durable.Compacting:
-		if ev.Attempt == 1 {
-			return p.line("compacting: summarizing older turns")
+		switch {
+		case ev.Attempt > 1:
+			return p.line(fmt.Sprintf("compacting: retrying, attempt %d", ev.Attempt))
+		case ev.Reason == durable.CompactThreshold:
+			return p.line("compacting: the conversation nears the model's context window, so older turns become a summary")
 		}
-		return p.line(fmt.Sprintf("compacting: retrying, attempt %d", ev.Attempt))
+		return p.line("compacting: summarizing older turns")
 	case durable.Compacted:
 		return p.line("compacted. Later requests send this summary in place of the older turns:\n" + indent(ev.Summary, "  "))
 	case durable.InputJoined:
@@ -590,6 +598,10 @@ func (p *printer) endLine() {
 }
 
 func harness() (*durable.Harness, error) {
+	c, err := client()
+	if err != nil {
+		return nil, err
+	}
 	dir, err := home.Dir()
 	if err != nil {
 		return nil, err
@@ -598,7 +610,7 @@ func harness() (*durable.Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	return durable.Open(dir, chatgpt.New(auth.NewStore(dir).AccessToken), durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd})
+	return durable.Open(dir, c, durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd, ContextWindow: c.ContextWindow})
 }
 
 func client() (*chatgpt.Client, error) {

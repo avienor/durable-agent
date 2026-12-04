@@ -66,19 +66,27 @@ func (c callState) lastRun() (toolRun, bool) {
 	return c.runs[len(c.runs)-1], true
 }
 
-// A summary is not a turn, and the attempt after a placed one is the first
-// of its turn.
+// A summary is not a turn. Its attempts count from the one that opened it,
+// and the attempt after a placed one is the first of its turn.
 func (s runState) position(i int) (turn, nth int) {
 	turn, first := 1, 0
 	for j := range i {
-		switch a := s.attempts[j]; {
+		a, b := s.attempts[j], s.attempts[j+1]
+		switch {
 		case a.closesTurn():
 			turn, first = turn+1, j+1
-		case a.placed():
+		case a.placed(), b.n == b.compaction:
 			first = j + 1
 		}
 	}
 	return turn, i - first + 1
+}
+
+// endsTurn reports whether attempt i is the last of its turn. It is when it
+// closed a tool round, or when a compaction opened right after it.
+func (s runState) endsTurn(i int) bool {
+	a := s.attempts[i]
+	return a.closesTurn() || !a.summary() && i+1 < len(s.attempts) && s.attempts[i+1].summary()
 }
 
 type step interface{ isStep() }
@@ -134,6 +142,7 @@ func next(s runState) (step, error) {
 }
 
 func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, error) {
+	limit := h.limit(ctx, r.model)
 	for {
 		if closed(ctx) {
 			return nil, errClosed
@@ -156,7 +165,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return nil, errClosed
 			}
 			at, _ := h.retryAt(st.nth, msg, err)
-			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model)
+			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model, limit)
 			if serr != nil {
 				return nil, errors.Join(err, serr)
 			}
@@ -180,7 +189,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return end, err
 			}
 		case startTurn:
-			joined, err := h.startTurn(r, st.n)
+			joined, err := h.startTurn(r, st.n, limit)
 			if err != nil {
 				return nil, err
 			}
@@ -206,6 +215,24 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 			return nil, fmt.Errorf("unknown step %T", st)
 		}
 	}
+}
+
+// limit returns how many tokens a turn may take before a summary replaces
+// the turns before it, or 0 for no limit. It leaves free 15% of the
+// window, or 16384 tokens when that is more and fits, as oh-my-pi does.
+func (h *Harness) limit(ctx context.Context, slug string) int {
+	if h.cfg.ContextWindow == nil {
+		return 0
+	}
+	w, err := h.cfg.ContextWindow(ctx, slug)
+	if err != nil || w <= 0 {
+		return 0
+	}
+	free := max(w*15/100, 16_384)
+	if free >= w {
+		free = w * 15 / 100
+	}
+	return w - free
 }
 
 func ending(msg model.Message, err error) Event {
@@ -251,11 +278,12 @@ func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emi
 	var req model.Request
 	var started Event
 	if st.compaction != 0 {
+		var reason CompactionReason
 		var err error
-		if req, err = h.summaryFor(id, r, st.compaction); err != nil {
+		if req, reason, err = h.summaryFor(id, r, st.compaction); err != nil {
 			return broken, err
 		}
-		started = Compacting{Attempt: st.nth}
+		started = Compacting{Attempt: st.nth, Reason: reason}
 	} else {
 		history, err := h.history(id, r)
 		if err != nil {

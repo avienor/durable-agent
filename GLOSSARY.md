@@ -63,3 +63,7 @@ _Avoid_: truncation, pruning, context reset
 **Summary**:
 The text the model writes for a compaction. Later requests send it as a user message in place of the turns it covers.
 _Avoid_: handoff, checkpoint, compaction (for the text)
+
+**Context window**:
+How many tokens a model reads in one request, counting the instructions, the history and its answer. A run compacts when a turn nears it.
+_Avoid_: context length, token limit, max tokens

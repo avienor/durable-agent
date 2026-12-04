@@ -2,6 +2,7 @@ package chatgpt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,6 +28,9 @@ const codeUsageLimit = "subscription_sharing_usage_limit_exceeded"
 const streamIdle = 5 * time.Minute
 
 var errSilent = errors.New("the server sent nothing")
+
+// The window oh-my-pi assumes for a model whose listing names none.
+const defaultContextWindow = 272_000
 
 // Error is a failure the server reported, before or during the stream.
 type Error struct {
@@ -74,6 +79,9 @@ type Client struct {
 	baseURL     string
 	http        *http.Client
 	idle        time.Duration
+
+	mu      sync.Mutex
+	windows map[string]int // by slug, once the model list has arrived
 }
 
 // New returns a client that asks accessToken for a bearer token before each
@@ -87,8 +95,13 @@ func newClient(accessToken func(context.Context) (string, error), baseURL string
 	return &Client{accessToken: accessToken, baseURL: baseURL, http: &http.Client{}, idle: streamIdle}
 }
 
-// Models returns the slugs of the models the account may use, sorted.
-func (c *Client) Models(ctx context.Context) ([]string, error) {
+type listing struct {
+	Slug          string `json:"slug"`
+	Visibility    string `json:"visibility"`
+	ContextWindow int    `json:"context_window"`
+}
+
+func (c *Client) list(ctx context.Context) ([]listing, error) {
 	resp, err := c.send(ctx, http.MethodGet, "/models", nil)
 	if err != nil {
 		return nil, err
@@ -96,16 +109,22 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 	defer resp.Body.Close()
 
 	var body struct {
-		Models []struct {
-			Slug       string `json:"slug"`
-			Visibility string `json:"visibility"`
-		} `json:"models"`
+		Models []listing `json:"models"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("read model list: %w", err)
 	}
+	return body.Models, nil
+}
+
+// Models returns the slugs of the models the account may use, sorted.
+func (c *Client) Models(ctx context.Context) ([]string, error) {
+	list, err := c.list(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var slugs []string
-	for _, m := range body.Models {
+	for _, m := range list {
 		// Other visibilities are models the account may not pick.
 		if m.Visibility == "list" {
 			slugs = append(slugs, m.Slug)
@@ -113,6 +132,28 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 	}
 	slices.Sort(slugs)
 	return slugs, nil
+}
+
+// ContextWindow returns how many tokens the model reads at once, from the
+// model list. The client asks for the list once and keeps it.
+func (c *Client) ContextWindow(ctx context.Context, slug string) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.windows == nil {
+		list, err := c.list(ctx)
+		if err != nil {
+			return 0, err
+		}
+		c.windows = make(map[string]int, len(list))
+		for _, m := range list {
+			c.windows[m.Slug] = cmp.Or(m.ContextWindow, defaultContextWindow)
+		}
+	}
+	w, ok := c.windows[slug]
+	if !ok {
+		return 0, fmt.Errorf("the model list has no model %q", slug)
+	}
+	return w, nil
 }
 
 // Turn sends one request and streams the answer. onText gets each delta on

@@ -56,6 +56,11 @@ type Config struct {
 	// MaxTurns is stored with each run Send starts; a run that reaches it
 	// ends with an error. 0 means no limit.
 	MaxTurns int
+
+	// ContextWindow returns how many tokens a model reads at once. A run
+	// compacts once a turn's tokens near it. Nil turns that off, and so does
+	// an error, for the run that got it.
+	ContextWindow func(ctx context.Context, model string) (int, error)
 }
 
 type Harness struct {
@@ -152,10 +157,19 @@ type Run struct {
 // Compaction is a summary that later requests send in place of the turns
 // before the ones it kept. Read still returns every turn it covers.
 type Compaction struct {
+	Reason   CompactionReason
 	Focus    string    // what the user asked the summary to keep, or empty
 	Before   int       // the index in Run.Turns of the turn after it; len(Turns) if none came
 	Attempts []Attempt // its requests for the summary; only the last one can have stopped
 }
+
+// CompactionReason is what started a compaction.
+type CompactionReason string
+
+const (
+	CompactManual    CompactionReason = "manual"    // the user sent an Input with Compact
+	CompactThreshold CompactionReason = "threshold" // a turn's tokens neared the context window
+)
 
 // Summary returns the summary, and false while there is none: the
 // compaction is going on, failed or was aborted.

@@ -413,7 +413,7 @@ func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int)
 		t.Fatal(err)
 	}
 	msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{callTo("c1", name, "{}")}}
-	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a"); err != nil {
+	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a", 0); err != nil {
 		t.Fatal(err)
 	}
 	for n := 1; n <= runs; n++ {

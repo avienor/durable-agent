@@ -647,6 +647,29 @@ func TestModelsRefused(t *testing.T) {
 	}
 }
 
+func TestContextWindow(t *testing.T) {
+	c, f := newFake(t, reply(http.StatusOK, `{"models": [
+		{"slug": "gpt-a", "visibility": "list", "context_window": 500000},
+		{"slug": "gpt-b", "visibility": "list"}
+	]}`))
+
+	for _, tt := range []struct {
+		slug string
+		want int
+	}{{"gpt-a", 500000}, {"gpt-b", 272000}} {
+		got, err := c.ContextWindow(t.Context(), tt.slug)
+		if err != nil || got != tt.want {
+			t.Errorf("ContextWindow(%q) = %d, %v; want %d", tt.slug, got, err, tt.want)
+		}
+	}
+	if _, err := c.ContextWindow(t.Context(), "gpt-gone"); err == nil {
+		t.Error("ContextWindow of a model the list lacks returned no error")
+	}
+	if n := len(f.requests()); n != 1 {
+		t.Errorf("sent %d requests for the model list, want 1", n)
+	}
+}
+
 func TestErrorMessage(t *testing.T) {
 	err := &Error{HTTPStatus: 429, Code: "subscription_sharing_usage_limit_exceeded", Message: "Usage limit reached.", RequestID: "req_1"}
 	got := err.Error()

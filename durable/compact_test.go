@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"strings"
@@ -153,7 +154,7 @@ func TestCompactQueuedDuringACallRunsBeforeTheNextTurn(t *testing.T) {
 		InputQueued{Input: InputID{2}, Compact: true},
 		CallEnded{Result: tool.Result(call, tool.Output{}, nil)},
 		InputJoined{InputID{2}},
-		Compacting{Attempt: 1},
+		Compacting{Attempt: 1, Reason: CompactManual},
 		Compacted{Summary: "Ran the tests."},
 		AttemptStarted{Turn: 2, Attempt: 1},
 		Text{Delta: text(0, "All tests pass.")},
@@ -188,7 +189,7 @@ func TestCompactCutOffByACrashAsksForTheSameSummary(t *testing.T) {
 	crash(t, func() { h.drive(t.Context(), id, r, quiet()) })
 
 	evs := resume(t, h, id)
-	want := []Event{Compacting{Attempt: 2}, Compacted{Summary: "The user asked for capitals."}, RunAnswered{}}
+	want := []Event{Compacting{Attempt: 2, Reason: CompactManual}, Compacted{Summary: "The user asked for capitals."}, RunAnswered{}}
 	if !reflect.DeepEqual(evs, want) {
 		t.Errorf("resumed with %+v, want %+v", evs, want)
 	}
@@ -229,5 +230,73 @@ func TestAbortedCompactLeavesTheHistory(t *testing.T) {
 		model.UserText("Capital of Italy?"),
 		assistant("gpt-a", model.Stop, model.Text{Text: "Rome."}),
 		model.UserText("Capital of Germany?"),
+	})
+}
+
+func window(n int) func(context.Context, string) (int, error) {
+	return func(context.Context, string) (int, error) { return n, nil }
+}
+
+// A 100000-token window leaves 83616 tokens before a compaction.
+func TestAnAnswerNearTheWindowIsCompacted(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Paris.")}, usage: model.Usage{Input: 83_000, Output: 1_000}},
+		{deltas: []model.TextDelta{text(0, "The user asked for the capital of France.")}},
+		{deltas: []model.TextDelta{text(0, "Rome.")}},
+	}}
+	h := openWith(t, m, Config{ContextWindow: window(100_000)})
+	c := openConv(t, h, "Capital of France?")
+
+	checkEvents(t, takeRun(t, c, nil), []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		Text{Delta: text(0, "Paris.")},
+		Compacting{Attempt: 1, Reason: CompactThreshold},
+		Compacted{Summary: "The user asked for the capital of France."},
+		RunAnswered{},
+	})
+	if summarized := m.requests[1].Messages[0].(model.Message).Text(); !strings.Contains(summarized, "Paris.") {
+		t.Errorf("summary request = %q, want the answer in it", summarized)
+	}
+	send(t, c, "Capital of Italy?")
+	takeRun(t, c, nil)
+	checkHistory(t, m, 2, []model.HistoryMessage{
+		summaryMessage("The user asked for the capital of France."),
+		model.UserText("Capital of Italy?"),
+	})
+
+	conv, err := h.Read(c.ID(), Window{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := conv.Runs[0]
+	answer, ok := r.Answer()
+	if !ok || answer.Text() != "Paris." || len(r.Compactions) != 1 || r.Compactions[0].Reason != CompactThreshold || r.Compactions[0].Before != 1 {
+		t.Errorf("Read = %+v, want the answer, then a compaction for the window", r)
+	}
+}
+
+func TestAToolRoundNearTheWindowIsCompactedOnce(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	call := callTo("c1", "gate", "{}")
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{call}, usage: model.Usage{Input: 90_000}},
+		{deltas: []model.TextDelta{text(0, "The user ran the tests.")}, usage: model.Usage{Input: 95_000}},
+		{deltas: []model.TextDelta{text(0, "All tests pass.")}, usage: model.Usage{Input: 10_000}},
+	}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{gate(release)}, ContextWindow: window(100_000)})
+	c := openConv(t, h, "Run the tests.")
+
+	checkEvents(t, takeRun(t, c, nil), []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		CallStarted{Call: call, Execution: 1},
+		CallEnded{Result: tool.Result(call, tool.Output{}, nil)},
+		Compacting{Attempt: 1, Reason: CompactThreshold},
+		Compacted{Summary: "The user ran the tests."},
+		AttemptStarted{Turn: 2, Attempt: 1},
+		Text{Delta: text(0, "All tests pass.")},
+		RunAnswered{},
 	})
 }
