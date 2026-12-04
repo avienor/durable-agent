@@ -2,7 +2,7 @@
 
 The user asks for a compaction by sending an input with `Compact` set. It takes the path every input takes. It starts a run when nothing goes on, waits while a run goes on, joins at the next turn boundary, is stored once per input key, and is dropped when its run fails or is aborted. The attempt that opens at that boundary asks the model for a summary instead of a turn. The commit that opens the attempt also writes a `compactions` row that pins the first turn kept, so a retry after a crash (ADR-0005) sends the same request. Once the attempt stops, later requests send the summary as a user message, then the kept turns. The conversation still stores every turn, so `Read` and `show` return all of them.
 
-A compaction keeps the newest turns that fit in about 20000 tokens, counted as a quarter of their characters, and cuts only where a turn starts, so a tool call stays next to its result. When the whole history fits, it keeps only the newest turn, so a compaction the user asks for always summarizes something. pi and Codex keep the same amount. The summary is written by the run's model with a prompt of our own rather than by the ChatGPT backend, so it works with any `Model`.
+A compaction keeps the newest turns that fit in about 20000 tokens, counted as a quarter of their characters, and cuts only where a turn starts, so a tool call stays next to its result. When the whole history fits, it keeps only the newest turn, and summarizes a history of one turn whole, so a compaction the user asks for always summarizes something. pi and Codex keep the same amount. The summary is written by the run's model with a prompt of our own rather than by the ChatGPT backend, so it works with any `Model`.
 
 ## Considered Options
 

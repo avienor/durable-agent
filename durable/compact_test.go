@@ -41,7 +41,7 @@ func TestSummaryRequestShortensToolResults(t *testing.T) {
 		}},
 		model.ToolResultMessage{CallID: "c1", Name: "read", Text: long},
 	}
-	req := summaryRequest("gpt-a", history, "keep the file names", 0)
+	req := summaryRequest("gpt-a", "", history, "keep the file names", 0)
 
 	if req.Model != "gpt-a" || len(req.Tools) != 0 || len(req.Messages) != 1 {
 		t.Fatalf("request = %+v, want one message to gpt-a and no tools", req)
@@ -299,4 +299,73 @@ func TestAToolRoundNearTheWindowIsCompactedOnce(t *testing.T) {
 		Text{Delta: text(0, "All tests pass.")},
 		RunAnswered{},
 	})
+}
+
+// A 16384-token window leaves too little for the oh-my-pi reserve, so the
+// summary request still gets most of what is left.
+func TestASmallWindowStillSendsTheConversationToSummarize(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{answer("Paris."), answer("Rome."), answer("The user asked for capitals.")}}
+	h := openWith(t, m, Config{ContextWindow: window(16_384)})
+	id, _ := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+	ask(t, h, id, "", "Capital of Italy?")
+	compact(t, h, id)
+
+	if got := summaryRequestText(t, m, 2); !strings.Contains(got, "Capital of France?") {
+		t.Errorf("summary request = %q, want it to hold the first turn", got)
+	}
+}
+
+// An answer the model finished before the user stopped the run counts, so
+// the run ends answered without the summary its size would ask for.
+func TestAbortAfterAFullAnswerSkipsItsSummary(t *testing.T) {
+	m := &fakeModel{}
+	h := openWith(t, m, Config{ContextWindow: window(100_000)})
+	c, err := h.Open(ID{}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeConv(t, c)
+	m.replies = []fakeReply{{
+		deltas: []model.TextDelta{text(0, "Paris.")},
+		usage:  model.Usage{Input: 90_000},
+		then: func() {
+			if err := c.Abort(); err != nil {
+				t.Error(err)
+			}
+		},
+	}}
+	send(t, c, "Capital of France?")
+	evs := takeRun(t, c, nil)
+
+	if end(evs) != (RunAnswered{}) || len(m.requests) != 1 {
+		t.Errorf("ended with %+v after %d requests, want answered after 1", end(evs), len(m.requests))
+	}
+}
+
+// A run the user stopped before a crash ends as aborted on its own, so a
+// slow model list cannot hold it.
+func TestAResumedAbortDoesNotLookUpTheWindow(t *testing.T) {
+	looked := false
+	h := openWith(t, &fakeModel{}, Config{ContextWindow: func(context.Context, string) (int, error) {
+		looked = true
+		return 100_000, nil
+	}})
+	id := newID()
+	r, _, err := h.accept(id, Input{Text: "Capital of France?"}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.requestAbort(r); err != nil {
+		t.Fatal(err)
+	}
+
+	if evs := resume(t, h, id); end(evs) != (RunAborted{}) || looked {
+		t.Errorf("ended with %+v, looked up the window: %v; want aborted without a lookup", end(evs), looked)
+	}
+}
+
+func TestACompactionWithNoAttemptHasNoSummary(t *testing.T) {
+	if _, ok := (Compaction{}).Summary(); ok {
+		t.Error("Summary of an empty compaction reports one")
+	}
 }

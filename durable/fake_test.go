@@ -23,6 +23,8 @@ type fakeReply struct {
 	hang   bool
 	calls  []model.ToolCall
 	usage  model.Usage
+	// then runs after the deltas, before the reply ends.
+	then func()
 }
 
 func crash(t *testing.T, f func()) {
@@ -68,6 +70,9 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 			msg.StopReason, msg.Content = model.StopError, content()
 			return msg, fmt.Errorf("deliver text: %w", err)
 		}
+	}
+	if r.then != nil {
+		r.then()
 	}
 	if r.crash {
 		panic("fake model: crash")

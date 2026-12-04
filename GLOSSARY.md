@@ -5,7 +5,7 @@ durable-agent is a durable agent harness: it runs conversations with a model and
 ## Language
 
 **Run**:
-Everything from one user input to the model's final answer to it: one or more turns. A run that a compaction request starts while nothing else goes on ends when its summary is stored.
+Everything from one user input to the model's final answer to it: one or more turns. A run that a compaction request starts while nothing else goes on has no turn, and ends when its summary is stored.
 _Avoid_: turn (for the whole exchange), request
 
 **Turn**:
@@ -33,7 +33,7 @@ How an assistant message ended: the model finished it, an error cut it off, or t
 _Avoid_: status, finish reason
 
 **Instructions**:
-The text that tells the model who durable-agent is and how to answer. It goes with every request and is not part of a conversation.
+The text that tells the model who durable-agent is and how to answer. It goes with every request for a turn and is not part of a conversation. A summary request has instructions of its own.
 _Avoid_: system prompt, base instructions
 
 **Tool call**:

@@ -434,7 +434,7 @@ func show(arg string) error {
 			showCompactions(r, len(r.Turns))
 			fmt.Printf("assistant: unfinished; run durable-agent resume %s\n", id)
 			for _, in := range r.Waiting {
-				fmt.Printf("  waiting: %s\n", in.Text)
+				fmt.Printf("  waiting: %s\n", inputText(in))
 			}
 			continue
 		}
@@ -447,25 +447,37 @@ func show(arg string) error {
 			fmt.Printf("  run failed: %s\n", r.Failure)
 		}
 		for _, in := range r.Dropped {
-			fmt.Printf("  not sent: %s\n", in.Text)
+			fmt.Printf("  not sent: %s\n", inputText(in))
 		}
 	}
 	return nil
 }
 
+// inputText returns an input as the user typed it.
+func inputText(in durable.Input) string {
+	if in.Compact {
+		return strings.TrimSpace("/compact " + in.Text)
+	}
+	return in.Text
+}
+
 func showCompactions(r durable.Run, before int) {
+	first := true
 	for _, cp := range r.Compactions {
 		if cp.Before != before {
 			continue
 		}
-		switch cp.Reason {
-		case durable.CompactThreshold:
+		switch {
+		case !first:
+			fmt.Println("compacted: another part of the older turns")
+		case cp.Reason == durable.CompactThreshold:
 			fmt.Println("compacted: the conversation neared the model's context window")
-		case durable.CompactOverflow:
+		case cp.Reason == durable.CompactOverflow:
 			fmt.Println("compacted: a request did not fit in the model's context window")
 		default:
-			fmt.Printf("user: /compact %s\n", cp.Focus)
+			fmt.Printf("user: %s\n", inputText(durable.Input{Compact: true, Text: cp.Focus}))
 		}
+		first = false
 		for n, a := range cp.Attempts {
 			if a.Failure != "" {
 				fmt.Printf("  attempt %d failed: %s\n", n+1, a.Failure)
@@ -541,10 +553,7 @@ func (p *printer) print(ev durable.Event) error {
 		if p.waiting == nil {
 			p.waiting = map[durable.InputID]string{}
 		}
-		text := ev.Text
-		if ev.Compact {
-			text = strings.TrimSpace("/compact " + ev.Text)
-		}
+		text := inputText(durable.Input{Compact: ev.Compact, Text: ev.Text})
 		p.waiting[ev.Input] = text
 		return p.line("waiting: " + text)
 	case durable.Compacting:

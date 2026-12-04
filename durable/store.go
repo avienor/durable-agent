@@ -359,30 +359,37 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 
 // afterAttempt decides what follows attempt n of r, which ended with msg
 // and no retry: the end of the run, a summary, or neither, when the run
-// goes on to its next turn or tool round.
+// goes on to its next turn or tool round. An abort leaves no summary to
+// open, as the run stops at the next step.
 //
 // An answer that took more than the threshold is followed by a summary,
-// and so is a request the model refused as too big, unless a summary was
-// placed just before it. A summary request the model refused as too big is
-// asked again for half of what it sent, until that is too small to try.
+// and so is a request the model refused as too big, once per turn and when
+// there is an older turn to summarize. A summary request the model refused
+// as too big is asked again for half of what it sent, until that is too
+// small to try.
 func afterAttempt(tx *sql.Tx, r run, n int, msg model.Message, failure error, window int) (ended bool, follow *summaryPlan, err error) {
-	var c, before int
-	err = tx.QueryRow(`SELECT COALESCE(a.compaction, 0),
-		COALESCE((SELECT COALESCE(b.compaction, 0) FROM attempts b WHERE b.run_id = a.run_id AND b.number = a.number - 1), 0)
-		FROM attempts a WHERE a.run_id = ? AND a.number = ?`, r.id, n).Scan(&c, &before)
+	s, err := load(tx, r)
 	if err != nil {
 		return false, nil, err
 	}
+	i := len(s.attempts) - 1
 	overflow := errors.Is(failure, model.ErrContextOverflow)
-	if c == 0 {
+	if !s.attempts[i].summary() {
 		switch {
-		case overflow && before == 0:
-			return false, &summaryPlan{reason: CompactOverflow, budget: summaryBudget(window)}, nil
+		case overflow && s.aborting:
+			return false, nil, nil
+		case overflow && !s.recovered(i):
+			p := summaryPlan{reason: CompactOverflow, budget: summaryBudget(window)}
+			pl, err := plan(tx, r, n+1, p)
+			if err != nil || pl.covered == 0 {
+				return err == nil, nil, err
+			}
+			return false, &p, nil
 		case msg.StopReason != model.Stop:
 			return true, nil, nil
 		case len(msg.ToolCalls()) > 0:
 			return false, nil, nil
-		case threshold(window) > 0 && msg.Usage.Input+msg.Usage.Output > threshold(window):
+		case !s.aborting && threshold(window) > 0 && msg.Usage.Input+msg.Usage.Output > threshold(window):
 			return false, &summaryPlan{reason: CompactThreshold, budget: summaryBudget(window)}, nil
 		}
 		return true, nil, nil
@@ -392,25 +399,26 @@ func afterAttempt(tx *sql.Tx, r run, n int, msg model.Message, failure error, wi
 	if err != nil {
 		return false, nil, err
 	}
-	msgs, plan, partial, err := summaryInput(tx, id, r, c)
+	in, err := summaryInput(tx, id, r, s.attempts[i].compaction)
 	if err != nil {
 		return false, nil, err
 	}
 	switch {
+	case overflow && s.aborting:
+		return false, nil, nil
 	case overflow:
-		sent := tokens(serialize(msgs))
-		if plan.budget > 0 {
-			sent = min(sent, plan.budget)
-		}
+		sent := tokens(in.request(r.model).Messages[0].(model.Message).Text())
 		if sent/2 < minBudget(window) {
 			return true, nil, nil
 		}
-		plan.budget = sent / 2
-		return false, &plan, nil
+		in.plan.budget = sent / 2
+		return false, &in.plan, nil
 	case msg.StopReason != model.Stop:
 		return true, nil, nil
-	case partial:
-		return false, &plan, nil
+	case in.partial && s.aborting:
+		return false, nil, nil
+	case in.partial:
+		return false, &in.plan, nil
 	}
 	// The run goes on when the summary came between a tool round and the
 	// next turn, before a message that waits for an answer, or before a
@@ -869,10 +877,12 @@ type boundary struct {
 }
 
 // segment is one turn of history: the inputs that joined at its start, then
-// the answer to them and the answer's tool results.
+// the answer to them and the answer's tool results. A segment without an
+// answer yet is the turn a request asks.
 type segment struct {
-	at   boundary
-	msgs []model.HistoryMessage
+	at       boundary
+	msgs     []model.HistoryMessage
+	answered bool
 }
 
 // activeHistory returns what a turn of run through sends: the summary of
@@ -932,13 +942,11 @@ func activeHistory(q querier, id ID, through run) (summary string, segs []segmen
 			if a.n <= start {
 				continue
 			}
-			// A turn the model refused as too big ends before its summary,
-			// but sends nothing.
-			answered := s.endsTurn(i) && a.reason == model.Stop
+			end := s.endsTurn(i)
 			final := sr.reason != "" && i == len(s.attempts)-1
-			if !a.summary() && (answered || final) {
+			if !a.summary() && (end || final) {
 				reason := sr.reason
-				if answered {
+				if end {
 					reason = model.Stop
 				}
 				msg, err := message(q, sr.id, a, sr.model, reason)
@@ -951,8 +959,11 @@ func activeHistory(q querier, id ID, through run) (summary string, segs []segmen
 						seg.msgs = append(seg.msgs, *c.result)
 					}
 				}
+				seg.answered = true
 			}
-			if a.closesTurn() || a.placed() {
+			// A summary placed while a turn waits for its answer, as after
+			// the model refused it as too big, does not split the turn.
+			if a.closesTurn() || a.placed() && (seg.answered || len(seg.msgs) == 0) {
 				if len(seg.msgs) > 0 {
 					segs = append(segs, seg)
 				}
@@ -1026,11 +1037,12 @@ func openSummary(tx *sql.Tx, r run, n int, now time.Time, p summaryPlan) error {
 	return pin(tx, r, n, p)
 }
 
-// budgetSummary gives the compaction that attempt n of r opens the budget
-// of window, when it was opened without one. Send opens the first attempt
-// of a run, and it does not know the window. It changes the pin before the
-// first request goes, so every request for the summary asks the same.
-func (h *Harness) budgetSummary(r run, n, window int) error {
+// budgetSummary gives the compaction that attempt c of r opened the budget
+// of window, when it has none. Send opens a run's first attempt without
+// knowing the window, so the run sets the budget before it asks for the
+// summary, after a crash too. No summary was placed yet, so nothing that
+// later requests send changes.
+func (h *Harness) budgetSummary(r run, c, window int) error {
 	if window <= 0 {
 		return nil
 	}
@@ -1040,44 +1052,59 @@ func (h *Harness) budgetSummary(r run, n, window int) error {
 	}
 	defer tx.Rollback()
 	var p summaryPlan
-	err = tx.QueryRow(`SELECT reason, focus, budget FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, n).Scan(&p.reason, &p.focus, &p.budget)
+	err = tx.QueryRow(`SELECT reason, focus, budget FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, c).Scan(&p.reason, &p.focus, &p.budget)
 	if err != nil || p.budget > 0 {
 		return err
 	}
 	p.budget = summaryBudget(window)
-	if _, err := tx.Exec(`DELETE FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, n); err != nil {
+	if _, err := tx.Exec(`DELETE FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, c); err != nil {
 		return err
 	}
-	if err := pin(tx, r, n, p); err != nil {
+	if err := pin(tx, r, c, p); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// pin stores which turns the summary that attempt n of r asks for covers.
-// When they do not fit the budget, the summary covers the oldest that do
-// and is partial, and another compaction follows it for the rest. Each
-// covers at least one turn.
-func pin(tx *sql.Tx, r run, n int, p summaryPlan) error {
+// pinned is the turns a summary covers: those before kept. covered counts
+// them, and partial tells that turns before kept remain for another part.
+type pinned struct {
+	kept    boundary
+	covered int
+	partial bool
+}
+
+// plan returns the turns the summary that attempt n of r would ask for
+// covers. It never covers a turn that waits for its answer. When the turns
+// do not fit the budget, it covers the oldest that do and is partial, and
+// another compaction follows it for the rest. Each part covers at least one
+// turn.
+func plan(tx *sql.Tx, r run, n int, p summaryPlan) (pinned, error) {
 	id, err := conversationOf(tx, r)
 	if err != nil {
-		return err
+		return pinned{}, err
 	}
 	summary, segs, err := activeHistory(tx, id, r)
 	if err != nil {
-		return err
+		return pinned{}, err
 	}
-	at := boundary{r.id, n - 1}
-	if len(segs) > 0 && segs[len(segs)-1].at == at {
-		segs = segs[:len(segs)-1]
+	open := len(segs)
+	if open > 0 && !segs[open-1].answered {
+		open--
 	}
-	sizes := make([]int, len(segs))
-	for i, s := range segs {
+	sizes := make([]int, open)
+	for i, s := range segs[:open] {
 		for _, m := range s.msgs {
 			sizes[i] += estimate(m)
 		}
 	}
-	end := cut(sizes, keepTokens)
+	// A request that did not fit keeps no answered turn, so its retry sends
+	// as little as it can.
+	keep := keepTokens
+	if p.reason == CompactOverflow {
+		keep = 0
+	}
+	end := cut(sizes, keep)
 	whole := end
 	if p.budget > 0 {
 		used := 0
@@ -1092,12 +1119,21 @@ func pin(tx *sql.Tx, r run, n int, p summaryPlan) error {
 			}
 		}
 	}
-	kept := at
+	pl := pinned{kept: boundary{r.id, n - 1}, covered: end, partial: end < whole}
 	if end < len(segs) {
-		kept = segs[end].at
+		pl.kept = segs[end].at
+	}
+	return pl, nil
+}
+
+// pin stores the turns the summary that attempt n of r asks for covers.
+func pin(tx *sql.Tx, r run, n int, p summaryPlan) error {
+	pl, err := plan(tx, r, n, p)
+	if err != nil {
+		return err
 	}
 	_, err = tx.Exec(`INSERT INTO compactions (run_id, attempt_no, reason, focus, kept_run, kept_after, budget, partial) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.id, n, p.reason, p.focus, kept.run, kept.after, p.budget, end < whole)
+		r.id, n, p.reason, p.focus, pl.kept.run, pl.kept.after, p.budget, pl.partial)
 	return err
 }
 
@@ -1107,40 +1143,51 @@ func conversationOf(q querier, r run) (ID, error) {
 	return ID{conv}, err
 }
 
+// summarized is what a compaction asks the model to summarize: the summary
+// before it, empty if none, and the turns it covers.
+type summarized struct {
+	carried string
+	msgs    []model.HistoryMessage
+	plan    summaryPlan
+	partial bool
+}
+
+func (s summarized) request(slug string) model.Request {
+	return summaryRequest(slug, s.carried, s.msgs, s.plan.focus, s.plan.budget)
+}
+
 // summaryInput returns what the compaction that attempt c of r opened
-// summarizes: the summary before it and the turns before the first turn it
-// keeps. It returns the compaction's plan too, and whether it is partial.
-func summaryInput(q querier, id ID, r run, c int) (msgs []model.HistoryMessage, p summaryPlan, partial bool, err error) {
+// summarizes.
+func summaryInput(q querier, id ID, r run, c int) (summarized, error) {
+	var s summarized
 	var kept boundary
-	err = q.QueryRow(`SELECT reason, focus, budget, partial, kept_run, kept_after FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, c).
-		Scan(&p.reason, &p.focus, &p.budget, &partial, &kept.run, &kept.after)
+	err := q.QueryRow(`SELECT reason, focus, budget, partial, kept_run, kept_after FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, c).
+		Scan(&s.plan.reason, &s.plan.focus, &s.plan.budget, &s.partial, &kept.run, &kept.after)
 	if err != nil {
-		return nil, summaryPlan{}, false, err
+		return summarized{}, err
 	}
-	summary, segs, err := activeHistory(q, id, r)
+	carried, segs, err := activeHistory(q, id, r)
 	if err != nil {
-		return nil, summaryPlan{}, false, err
+		return summarized{}, err
 	}
-	if summary != "" {
-		msgs = append(msgs, summaryMessage(summary))
-	}
-	for _, s := range segs {
-		if s.at == kept {
+	s.carried = carried
+	for _, seg := range segs {
+		if seg.at == kept {
 			break
 		}
-		msgs = append(msgs, s.msgs...)
+		s.msgs = append(s.msgs, seg.msgs...)
 	}
-	return msgs, p, partial, nil
+	return s, nil
 }
 
 // summaryFor asks for the summary of the compaction that attempt c of r
 // opened.
 func (h *Harness) summaryFor(id ID, r run, c int) (model.Request, CompactionReason, error) {
-	msgs, p, _, err := summaryInput(h.db, id, r, c)
+	s, err := summaryInput(h.db, id, r, c)
 	if err != nil {
 		return model.Request{}, "", err
 	}
-	return summaryRequest(r.model, msgs, p.focus, p.budget), p.reason, nil
+	return s.request(r.model), s.plan.reason, nil
 }
 
 func message(q querier, run int64, a attemptState, slug string, reason model.StopReason) (model.Message, error) {

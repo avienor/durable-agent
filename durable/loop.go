@@ -66,27 +66,42 @@ func (c callState) lastRun() (toolRun, bool) {
 	return c.runs[len(c.runs)-1], true
 }
 
-// A summary is not a turn. Its attempts count from the one that opened it,
-// and the attempt after a placed one is the first of its turn.
+// position returns the turn of attempt i and its number among the attempts
+// of that turn. A summary is not a turn: its attempts count from the one
+// that opened its compaction.
 func (s runState) position(i int) (turn, nth int) {
-	turn, first := 1, 0
+	turn = 1
 	for j := range i {
-		a, b := s.attempts[j], s.attempts[j+1]
 		switch {
-		case a.closesTurn():
-			turn, first = turn+1, j+1
-		case a.placed(), b.n == b.compaction:
-			first = j + 1
+		case s.endsTurn(j):
+			turn, nth = turn+1, 0
+		case !s.attempts[j].summary():
+			nth++
 		}
 	}
-	return turn, i - first + 1
+	if a := s.attempts[i]; a.summary() {
+		return turn, a.n - a.compaction + 1
+	}
+	return turn, nth + 1
 }
 
 // endsTurn reports whether attempt i is the last of its turn. It is when it
-// closed a tool round, or when a compaction opened right after it.
+// closed a tool round, or when it answered and a compaction opened right
+// after it. A turn the model refused as too big goes on after its summary.
 func (s runState) endsTurn(i int) bool {
 	a := s.attempts[i]
-	return a.closesTurn() || !a.summary() && i+1 < len(s.attempts) && s.attempts[i+1].summary()
+	return a.closesTurn() || !a.summary() && a.ended && a.reason == model.Stop && i+1 < len(s.attempts) && s.attempts[i+1].summary()
+}
+
+// recovered reports whether a summary came after the start of the turn of
+// attempt i. A turn the model refused as too big gets one.
+func (s runState) recovered(i int) bool {
+	for j := i - 1; j >= 0 && !s.endsTurn(j); j-- {
+		if s.attempts[j].summary() {
+			return true
+		}
+	}
+	return false
 }
 
 type step interface{ isStep() }
@@ -142,7 +157,14 @@ func next(s runState) (step, error) {
 }
 
 func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, error) {
-	window := h.window(ctx, r.model)
+	// A run the user stopped ends without waiting on the model list.
+	window := -1
+	lookup := func() int {
+		if window < 0 {
+			window = h.window(ctx, r.model)
+		}
+		return window
+	}
 	for {
 		if closed(ctx) {
 			return nil, errClosed
@@ -160,8 +182,8 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 		}
 		switch st := st.(type) {
 		case sendAttempt:
-			if st.compaction == st.n {
-				if err := h.budgetSummary(r, st.n, window); err != nil {
+			if st.compaction != 0 {
+				if err := h.budgetSummary(r, st.compaction, lookup()); err != nil {
 					return nil, err
 				}
 			}
@@ -170,7 +192,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return nil, errClosed
 			}
 			at, _ := h.retryAt(st.nth, msg, err)
-			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model, window)
+			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model, lookup())
 			if serr != nil {
 				return nil, errors.Join(err, serr)
 			}
@@ -194,7 +216,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return end, err
 			}
 		case startTurn:
-			joined, err := h.startTurn(r, st.n, window)
+			joined, err := h.startTurn(r, st.n, lookup())
 			if err != nil {
 				return nil, err
 			}

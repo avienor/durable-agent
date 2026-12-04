@@ -35,12 +35,13 @@ func threshold(window int) int {
 
 // summaryBudget returns how many tokens the conversation in one summary
 // request may take, or 0 for no limit. Like oh-my-pi, it plans 80% of the
-// window, since the estimate can count short, less room for the summary.
+// window, since the estimate can count short, less room for the summary:
+// 16384 tokens, or a quarter of the window when that is less.
 func summaryBudget(window int) int {
 	if window <= 0 {
 		return 0
 	}
-	return max(1, window*8/10-summaryRoom)
+	return max(1, window*8/10-min(summaryRoom, window/4))
 }
 
 // minBudget is the smallest budget worth a summary request after the model
@@ -122,17 +123,30 @@ func estimate(h model.HistoryMessage) int {
 	return (n + 3) / 4
 }
 
-// summaryRequest asks the model for a summary of history, with no tools.
-// focus is what the user asked the summary to keep, or empty. A history
-// longer than budget tokens loses its end, budget 0 being no limit. That
-// happens only to a turn too big for any request.
-func summaryRequest(slug string, history []model.HistoryMessage, focus string, budget int) model.Request {
+// summaryRequest asks the model for a summary of the summary carried from
+// before, empty if none, and history, with no tools. focus is what the user
+// asked the summary to keep, or empty. When both take more than budget
+// tokens, budget 0 being no limit, they lose their ends: the carried
+// summary down to what history leaves or half the budget, whichever is
+// more, and history down to the rest. That happens only to a turn too big
+// for one request, or to a carried summary that fills most of it.
+func summaryRequest(slug, carried string, history []model.HistoryMessage, focus string, budget int) model.Request {
+	var prior string
+	if carried != "" {
+		prior = serialize([]model.HistoryMessage{summaryMessage(carried)})
+	}
 	conversation := serialize(history)
-	if budget > 0 && tokens(conversation) > budget {
-		conversation = shorten(conversation, budget*4)
+	if budget > 0 && tokens(prior)+tokens(conversation) > budget {
+		if room := max(budget-tokens(conversation), budget/2); tokens(prior) > room {
+			prior = shorten(prior, room*4)
+		}
+		if room := max(budget-tokens(prior), 0); tokens(conversation) > room {
+			conversation = shorten(conversation, room*4)
+		}
 	}
 	var b strings.Builder
 	b.WriteString("<conversation>\n")
+	b.WriteString(prior)
 	b.WriteString(conversation)
 	b.WriteString("</conversation>\n\n")
 	b.WriteString(summaryPrompt)

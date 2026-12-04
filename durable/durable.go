@@ -175,6 +175,9 @@ const (
 // Summary returns the summary, and false while there is none: the
 // compaction is going on, failed or was aborted.
 func (c Compaction) Summary() (string, bool) {
+	if len(c.Attempts) == 0 {
+		return "", false
+	}
 	last := c.Attempts[len(c.Attempts)-1].Answer
 	if last.StopReason != model.Stop {
 		return "", false
