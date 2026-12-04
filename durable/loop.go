@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/avienor/durable-agent/model"
@@ -25,11 +26,22 @@ type attemptState struct {
 	kind    FailureKind
 	retryAt time.Time
 	usage   model.Usage
-	calls   []callState
+
+	// compaction is the number of the attempt that opened the compaction
+	// this attempt asks a summary for, or 0 for an attempt at a turn.
+	compaction int
+	calls      []callState
 }
 
 func (a attemptState) closesTurn() bool {
 	return a.ended && a.reason == model.Stop && len(a.calls) > 0
+}
+
+func (a attemptState) summary() bool { return a.compaction != 0 }
+
+// placed reports a summary that later requests send.
+func (a attemptState) placed() bool {
+	return a.summary() && a.ended && a.reason == model.Stop
 }
 
 type callState struct {
@@ -54,11 +66,16 @@ func (c callState) lastRun() (toolRun, bool) {
 	return c.runs[len(c.runs)-1], true
 }
 
+// A summary is not a turn, and the attempt after a placed one is the first
+// of its turn.
 func (s runState) position(i int) (turn, nth int) {
 	turn, first := 1, 0
 	for j := range i {
-		if s.attempts[j].closesTurn() {
+		switch a := s.attempts[j]; {
+		case a.closesTurn():
 			turn, first = turn+1, j+1
+		case a.placed():
+			first = j + 1
 		}
 	}
 	return turn, i - first + 1
@@ -67,7 +84,7 @@ func (s runState) position(i int) (turn, nth int) {
 type step interface{ isStep() }
 
 type (
-	sendAttempt  struct{ n, turn, nth int }
+	sendAttempt  struct{ n, turn, nth, compaction int }
 	retryAttempt struct {
 		n  int
 		at time.Time
@@ -97,9 +114,11 @@ func next(s runState) (step, error) {
 	turn, nth := s.position(i)
 	switch {
 	case !last.ended:
-		return sendAttempt{n: last.n, turn: turn, nth: nth}, nil
+		return sendAttempt{n: last.n, turn: turn, nth: nth, compaction: last.compaction}, nil
 	case !last.retryAt.IsZero():
 		return retryAttempt{n: last.n + 1, at: last.retryAt}, nil
+	case last.placed():
+		return startTurn{n: last.n + 1}, nil
 	case !last.closesTurn():
 		return nil, fmt.Errorf("run %d is open, but its last attempt ended it", s.run.ordinal)
 	}
@@ -143,6 +162,11 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 			}
 			if qerr := f.queue(settled); qerr != nil {
 				return nil, qerr
+			}
+			if st.compaction != 0 && err == nil {
+				if err := f.emit(Compacted{Summary: msg.Text()}); err != nil {
+					return nil, err
+				}
 			}
 			if ended {
 				return ending(msg, err), nil
@@ -220,29 +244,59 @@ func (h *Harness) retry(ctx context.Context, r run, n int, at time.Time, f *fron
 	}
 }
 
+// An attempt at a summary sends no Text events, since the summary is not
+// an answer.
 func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emit func(Event) error) (model.Message, error) {
 	broken := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
-	history, err := h.history(id, r)
-	if err != nil {
-		return broken, err
+	var req model.Request
+	var started Event
+	if st.compaction != 0 {
+		var err error
+		if req, err = h.summaryFor(id, r, st.compaction); err != nil {
+			return broken, err
+		}
+		started = Compacting{Attempt: st.nth}
+	} else {
+		history, err := h.history(id, r)
+		if err != nil {
+			return broken, err
+		}
+		req = model.Request{Model: r.model, Instructions: h.cfg.Instructions, Messages: history, Tools: h.specs, Now: h.now()}
+		started = AttemptStarted{Turn: st.turn, Attempt: st.nth}
 	}
-	if err := emit(AttemptStarted{Turn: st.turn, Attempt: st.nth}); err != nil {
+	if err := emit(started); err != nil {
 		return broken, err
 	}
 	seq := 0
-	req := model.Request{Model: r.model, Instructions: h.cfg.Instructions, Messages: history, Tools: h.specs, Now: h.now()}
 	msg, err := h.model.Turn(ctx, req, func(d model.TextDelta) error {
 		seq++
 		if err := h.appendDelta(r, st.n, seq, d); err != nil {
 			return err
 		}
+		if st.compaction != 0 {
+			return nil
+		}
 		return emit(Text{Delta: d, Run: r.ordinal, Turn: st.turn, Attempt: st.nth, Seq: seq})
 	})
-	if perr := checkParts(msg); perr != nil {
+	perr := checkParts(msg)
+	if perr == nil && err == nil && st.compaction != 0 {
+		perr = checkSummary(msg)
+	}
+	if perr != nil {
 		msg.StopReason = model.StopError
 		return msg, errors.Join(perr, err)
 	}
 	return msg, err
+}
+
+func checkSummary(msg model.Message) error {
+	if len(msg.ToolCalls()) > 0 {
+		return errors.New("the model called a tool instead of writing the summary")
+	}
+	if strings.TrimSpace(msg.Text()) == "" {
+		return errors.New("the model wrote an empty summary")
+	}
+	return nil
 }
 
 // A *model.ToolCall satisfies model.Part too.

@@ -35,13 +35,20 @@ type (
 	CallEnded  struct{ Result model.ToolResultMessage }
 	// InputQueued reports an input that waits on the run going on.
 	InputQueued struct {
-		Input InputID
-		Text  string
+		Input   InputID
+		Text    string
+		Compact bool
 	}
 	InputJoined struct{ Input InputID }
 	// InputDropped reports an input that was never sent: the run failed or
 	// was aborted before it joined.
 	InputDropped struct{ Input InputID }
+	// Compacting reports that a request for a summary is about to be sent.
+	// Attempt counts from 1; a later one is a retry.
+	Compacting struct{ Attempt int }
+	// Compacted reports a summary that later requests send in place of the
+	// turns it covers.
+	Compacted struct{ Summary string }
 	// RunAnswered reports that the model finished an answer, which ends the
 	// run.
 	RunAnswered struct{}
@@ -60,6 +67,8 @@ func (CallEnded) isEvent()      {}
 func (InputQueued) isEvent()    {}
 func (InputJoined) isEvent()    {}
 func (InputDropped) isEvent()   {}
+func (Compacting) isEvent()     {}
+func (Compacted) isEvent()      {}
 func (RunAnswered) isEvent()    {}
 func (RunFailed) isEvent()      {}
 func (RunAborted) isEvent()     {}

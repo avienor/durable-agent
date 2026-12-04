@@ -8,7 +8,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 7
+const schemaVersion = 8
 
 const schemaV1 = `
 CREATE TABLE conversations (
@@ -151,6 +151,28 @@ ALTER TABLE attempts ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE attempts ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;
 `
 
+// An attempt with a compaction asks for a summary instead of a turn: the
+// attempt numbered compaction opened it and holds its row. reason lists the
+// later triggers too, since SQLite cannot change a CHECK in place.
+const schemaV8 = `
+ALTER TABLE inputs ADD COLUMN compact INTEGER NOT NULL DEFAULT 0 CHECK (compact IN (0, 1));
+ALTER TABLE attempts ADD COLUMN compaction INTEGER CHECK (compaction >= 1);
+
+-- kept_run and kept_after name the first turn sent as it is: the one that
+-- starts with the inputs joined after attempt kept_after of kept_run, 0
+-- being the run's start.
+CREATE TABLE compactions (
+	run_id     INTEGER NOT NULL,
+	attempt_no INTEGER NOT NULL,
+	reason     TEXT NOT NULL CHECK (reason IN ('manual', 'threshold', 'overflow')),
+	focus      TEXT NOT NULL,
+	kept_run   INTEGER NOT NULL REFERENCES runs(id),
+	kept_after INTEGER NOT NULL CHECK (kept_after >= 0),
+	PRIMARY KEY (run_id, attempt_no),
+	FOREIGN KEY (run_id, attempt_no) REFERENCES attempts(run_id, number)
+) STRICT;
+`
+
 func openDB(path string, busy func() error) (*sql.DB, error) {
 	// SQLite leaves foreign keys off unless asked. _txlock=immediate takes the
 	// write lock at BEGIN, so a second writer waits there (up to busy_timeout)
@@ -220,7 +242,7 @@ func ensureSchema(db *sql.DB, path string, busy func() error) error {
 	return tx.Commit()
 }
 
-var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5, upgradeToV6, upgradeToV7}
+var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5, upgradeToV6, upgradeToV7, upgradeToV8}
 
 func upgrade(tx *sql.Tx, from int) error {
 	for v := from; v < schemaVersion; v++ {
@@ -277,5 +299,10 @@ func upgradeToV6(tx *sql.Tx) error {
 
 func upgradeToV7(tx *sql.Tx) error {
 	_, err := tx.Exec(schemaV7)
+	return err
+}
+
+func upgradeToV8(tx *sql.Tx) error {
+	_, err := tx.Exec(schemaV8)
 	return err
 }

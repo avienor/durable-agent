@@ -135,6 +135,18 @@ func TestOpenUpgrades(t *testing.T) {
 			schemaV6,
 			`UPDATE inputs SET sent_ms = 2`,
 			"PRAGMA user_version = 6")},
+		{name: "version 7", setup: append(slices.Clone(v1),
+			schemaV2,
+			`INSERT INTO run_control (run_id, max_turns) VALUES (7, 0)`,
+			schemaV3,
+			`INSERT INTO inputs (run_id, text, state) VALUES (7, 'Hi?', 'joined')`,
+			`ALTER TABLE runs DROP COLUMN question`,
+			schemaV4,
+			schemaV5,
+			schemaV6,
+			`UPDATE inputs SET sent_ms = 2`,
+			schemaV7,
+			"PRAGMA user_version = 7")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

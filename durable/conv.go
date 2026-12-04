@@ -107,6 +107,12 @@ type Input struct {
 	Text string
 	Key  string    // empty for an input that needs no key
 	Sent time.Time // zero means now, so Send stores the time it stores the input
+
+	// Compact asks for a compaction instead of sending Text to the model:
+	// the turns before the input joins are summarized, and later requests
+	// send the summary in their place. Text is then what the summary should
+	// keep, or empty. It joins, waits and is dropped like any input.
+	Compact bool
 }
 
 // Send stores in as the user's next input and returns once it is
@@ -120,7 +126,7 @@ type Input struct {
 // An input whose key the conversation already holds is not stored again:
 // Send returns the stored input's ID, and no event reports it.
 func (c *Conv) Send(in Input) (InputID, error) {
-	if in.Text == "" {
+	if in.Text == "" && !in.Compact {
 		return InputID{}, errors.New("an input needs text")
 	}
 	c.admit.RLock()
@@ -275,7 +281,7 @@ func (f *frontend) queue(ins []input) error {
 			continue
 		}
 		f.queued = in.id
-		if err := f.emit(InputQueued{Input: InputID{in.id}, Text: in.text}); err != nil {
+		if err := f.emit(InputQueued{Input: InputID{in.id}, Text: in.text, Compact: in.compact}); err != nil {
 			return err
 		}
 	}

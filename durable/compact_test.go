@@ -1,0 +1,214 @@
+package durable
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/avienor/durable-agent/model"
+	"github.com/avienor/durable-agent/tool"
+)
+
+func TestCutKeepsTheNewestTurnsUnderTheBudget(t *testing.T) {
+	tests := []struct {
+		name   string
+		tokens []int
+		want   int
+	}{
+		{name: "no turn", tokens: nil, want: 0},
+		{name: "one short turn is summarized", tokens: []int{300}, want: 1},
+		{name: "short history keeps only the newest turn", tokens: []int{300, 400, 500}, want: 2},
+		{name: "long history keeps what fits", tokens: []int{10_000, 10_000, 8_000, 5_000}, want: 2},
+		{name: "a newest turn over the budget is summarized too", tokens: []int{5_000, 30_000}, want: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cut(tt.tokens, 20_000); got != tt.want {
+				t.Errorf("cut(%v) = %d, want %d", tt.tokens, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSummaryRequestShortensToolResults(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	history := []model.HistoryMessage{
+		model.UserText("Read a.txt."),
+		model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{
+			model.ToolCall{ID: "c1", Name: "read", Arguments: `{"path":"a.txt"}`},
+		}},
+		model.ToolResultMessage{CallID: "c1", Name: "read", Text: long},
+	}
+	req := summaryRequest("gpt-a", history, "keep the file names")
+
+	if req.Model != "gpt-a" || len(req.Tools) != 0 || len(req.Messages) != 1 {
+		t.Fatalf("request = %+v, want one message to gpt-a and no tools", req)
+	}
+	text := req.Messages[0].(model.Message).Text()
+	if strings.Contains(text, long) || !strings.Contains(text, strings.Repeat("x", 2000)) {
+		t.Errorf("the tool result is not cut to its first 2000 characters")
+	}
+	for _, want := range []string{"Read a.txt.", `read({"path":"a.txt"})`, "keep the file names"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("request text lacks %q", want)
+		}
+	}
+}
+
+func TestCompactReplacesOlderTurnsWithASummary(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "Paris.")}},
+		{deltas: []model.TextDelta{text(0, "Rome.")}},
+		{deltas: []model.TextDelta{text(0, "The user asked for capitals.")}},
+		{deltas: []model.TextDelta{text(0, "Berlin.")}},
+	}}
+	h := open(t, m)
+	id, _ := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+	ask(t, h, id, "", "Capital of Italy?")
+
+	c, err := h.Open(id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Send(Input{Compact: true, Text: "keep the countries"}); err != nil {
+		t.Fatal(err)
+	}
+	evs := takeRun(t, c, nil)
+	closeConv(t, c)
+	if !slices.Contains(evs, Event(Compacted{Summary: "The user asked for capitals."})) || end(evs) != (RunAnswered{}) {
+		t.Errorf("events = %+v, want Compacted with the summary, then RunAnswered", evs)
+	}
+
+	summarized := m.requests[2].Messages[0].(model.Message).Text()
+	if !strings.Contains(summarized, "Capital of France?") || strings.Contains(summarized, "Capital of Italy?") ||
+		!strings.Contains(summarized, "keep the countries") {
+		t.Errorf("summary request = %q, want the first turn and the focus, not the newest turn", summarized)
+	}
+
+	ask(t, h, id, "", "Capital of Germany?")
+	sent := withoutSent(m.requests[3].Messages)
+	if first := sent[0].(model.Message).Text(); !strings.Contains(first, "<summary>\nThe user asked for capitals.\n</summary>") {
+		t.Errorf("history starts with %q, want the summary", first)
+	}
+	want := []model.HistoryMessage{
+		model.UserText("Capital of Italy?"),
+		assistant("gpt-a", model.Stop, model.Text{Text: "Rome."}),
+		model.UserText("Capital of Germany?"),
+	}
+	if !reflect.DeepEqual(sent[1:], want) {
+		t.Errorf("history after the summary = %+v, want %+v", sent[1:], want)
+	}
+}
+
+func twoTurns(t *testing.T, m *fakeModel) (*Harness, ID) {
+	t.Helper()
+	m.replies = append([]fakeReply{
+		{deltas: []model.TextDelta{text(0, "Paris.")}},
+		{deltas: []model.TextDelta{text(0, "Rome.")}},
+	}, m.replies...)
+	h := open(t, m)
+	id, _ := ask(t, h, ID{}, "gpt-a", "Capital of France?")
+	ask(t, h, id, "", "Capital of Italy?")
+	return h, id
+}
+
+func TestCompactQueuedDuringACallRunsBeforeTheNextTurn(t *testing.T) {
+	release := make(chan struct{})
+	call := callTo("c1", "gate", "{}")
+	m := &fakeModel{replies: []fakeReply{
+		{calls: []model.ToolCall{call}},
+		{deltas: []model.TextDelta{text(0, "Ran the tests.")}},
+		{deltas: []model.TextDelta{text(0, "All tests pass.")}},
+	}}
+	h := openWith(t, m, Config{Tools: []tool.Tool{gate(release)}})
+	c := openConv(t, h, "Run the tests.")
+
+	evs := takeRun(t, c, func(ev Event) {
+		switch ev.(type) {
+		case CallStarted:
+			if _, err := c.Send(Input{Compact: true}); err != nil {
+				t.Fatal(err)
+			}
+		case InputQueued:
+			close(release)
+		}
+	})
+	checkEvents(t, evs, []Event{
+		InputJoined{InputID{1}},
+		AttemptStarted{Turn: 1, Attempt: 1},
+		CallStarted{Call: call, Execution: 1},
+		InputQueued{Input: InputID{2}, Compact: true},
+		CallEnded{Result: tool.Result(call, tool.Output{}, nil)},
+		InputJoined{InputID{2}},
+		Compacting{Attempt: 1},
+		Compacted{Summary: "Ran the tests."},
+		AttemptStarted{Turn: 2, Attempt: 1},
+		Text{Delta: text(0, "All tests pass.")},
+		RunAnswered{},
+	})
+	if summarized := m.requests[1].Messages[0].(model.Message).Text(); !strings.Contains(summarized, "Run the tests.") {
+		t.Errorf("summary request = %q, want the turn with the call", summarized)
+	}
+	if sent := m.requests[2].Messages; len(sent) != 1 || !strings.Contains(sent[0].(model.Message).Text(), "<summary>\nRan the tests.\n</summary>") {
+		t.Errorf("history after the summary = %+v, want the summary alone", sent)
+	}
+}
+
+func TestCompactCutOffByACrashAsksForTheSameSummary(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "The user")}, crash: true},
+		{deltas: []model.TextDelta{text(0, "The user asked for capitals.")}},
+	}}
+	h, id := twoTurns(t, m)
+	useClock(h)
+	r, _, err := h.accept(id, Input{Compact: true}, "gpt-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	crash(t, func() { h.drive(t.Context(), id, r, quiet()) })
+
+	evs := resume(t, h, id)
+	want := []Event{Compacting{Attempt: 2}, Compacted{Summary: "The user asked for capitals."}, RunAnswered{}}
+	if !reflect.DeepEqual(evs, want) {
+		t.Errorf("resumed with %+v, want %+v", evs, want)
+	}
+	if !reflect.DeepEqual(m.requests[2], m.requests[3]) {
+		t.Errorf("the retry asked %+v, want the request the crash cut off, %+v", m.requests[3], m.requests[2])
+	}
+}
+
+func TestAbortedCompactLeavesTheHistory(t *testing.T) {
+	m := &fakeModel{replies: []fakeReply{
+		{deltas: []model.TextDelta{text(0, "The user")}, hang: true},
+		{deltas: []model.TextDelta{text(0, "Berlin.")}},
+	}}
+	h, id := twoTurns(t, m)
+	c, err := h.Open(id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Send(Input{Compact: true}); err != nil {
+		t.Fatal(err)
+	}
+	evs := takeRun(t, c, func(ev Event) {
+		if _, ok := ev.(Compacting); ok {
+			if err := c.Abort(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	closeConv(t, c)
+	if end(evs) != (RunAborted{}) {
+		t.Fatalf("events = %+v, want the run aborted", evs)
+	}
+
+	ask(t, h, id, "", "Capital of Germany?")
+	checkHistory(t, m, 3, []model.HistoryMessage{
+		model.UserText("Capital of France?"),
+		assistant("gpt-a", model.Stop, model.Text{Text: "Paris."}),
+		model.UserText("Capital of Italy?"),
+		assistant("gpt-a", model.Stop, model.Text{Text: "Rome."}),
+		model.UserText("Capital of Germany?"),
+	})
+}

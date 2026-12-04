@@ -27,12 +27,13 @@ const (
 )
 
 type input struct {
-	id    int64
-	text  string
-	key   string
-	sent  time.Time
-	state inputState
-	after int
+	id      int64
+	text    string
+	key     string
+	sent    time.Time
+	state   inputState
+	after   int
+	compact bool
 }
 
 func (in input) message() model.Message {
@@ -42,7 +43,7 @@ func (in input) message() model.Message {
 }
 
 func (in input) stored() Input {
-	return Input{Text: in.text, Key: in.key, Sent: in.sent}
+	return Input{Text: in.text, Key: in.key, Sent: in.sent, Compact: in.compact}
 }
 
 type querier interface {
@@ -88,6 +89,13 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 			return r, stored, err
 		}
 	}
+	if in.Compact {
+		if err := exists(tx, id); errors.Is(err, ErrNotFound) {
+			return run{}, InputID{}, errors.New("a new conversation has nothing to compact")
+		} else if err != nil {
+			return run{}, InputID{}, err
+		}
+	}
 	now := h.now()
 	sent := in.Sent
 	if sent.IsZero() {
@@ -112,10 +120,15 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 		state = inputJoined
 	}
 	var stored InputID
-	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state, key, sent_ms) VALUES (?, ?, ?, NULLIF(?, ''), ?) RETURNING id`,
-		r.id, in.Text, state, in.Key, sent.UnixMilli()).Scan(&stored.n)
+	err = tx.QueryRow(`INSERT INTO inputs (run_id, text, state, key, sent_ms, compact) VALUES (?, ?, ?, NULLIF(?, ''), ?, ?) RETURNING id`,
+		r.id, in.Text, state, in.Key, sent.UnixMilli(), in.Compact).Scan(&stored.n)
 	if err != nil {
 		return run{}, InputID{}, err
+	}
+	if !found {
+		if err := openAttempt(tx, r, 1, now); err != nil {
+			return run{}, InputID{}, err
+		}
 	}
 	return r, stored, tx.Commit()
 }
@@ -144,9 +157,6 @@ func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
 	if _, err := tx.Exec(`INSERT INTO run_control (run_id, max_turns) VALUES (?, ?)`, r.id, h.cfg.MaxTurns); err != nil {
 		return run{}, err
 	}
-	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, 1, ?)`, r.id, h.now().UnixMilli()); err != nil {
-		return run{}, err
-	}
 	return r, nil
 }
 
@@ -154,12 +164,12 @@ func waitingInputs(tx *sql.Tx, r run) ([]input, error) {
 	var list []input
 	err := each(tx, func(rows *sql.Rows) error {
 		in := input{state: inputWaiting}
-		if err := rows.Scan(&in.id, &in.text); err != nil {
+		if err := rows.Scan(&in.id, &in.text, &in.compact); err != nil {
 			return err
 		}
 		list = append(list, in)
 		return nil
-	}, `SELECT id, text FROM inputs WHERE run_id = ? AND state = 'waiting' ORDER BY id`, r.id)
+	}, `SELECT id, text, compact FROM inputs WHERE run_id = ? AND state = 'waiting' ORDER BY id`, r.id)
 	return list, err
 }
 
@@ -185,7 +195,10 @@ func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([
 		return nil, err
 	}
 	_, err = tx.Exec(`UPDATE inputs SET run_id = ?, state = 'joined' WHERE run_id = ? AND state = 'waiting'`, successor.id, r.id)
-	return waiting, err
+	if err != nil {
+		return nil, err
+	}
+	return waiting, openAttempt(tx, successor, 1, h.now())
 }
 
 func (h *Harness) lastModel(id ID) (string, error) {
@@ -237,8 +250,10 @@ func (h *Harness) appendDelta(r run, n, seq int, d model.TextDelta) error {
 	return nil
 }
 
+// A retry asks for what the attempt before it asked for.
 func (h *Harness) startAttempt(r run, n int) error {
-	_, err := h.db.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli())
+	_, err := h.db.Exec(`INSERT INTO attempts (run_id, number, started_ms, compaction)
+		SELECT ?, ?, ?, compaction FROM attempts WHERE run_id = ? AND number = ?`, r.id, n, h.now().UnixMilli(), r.id, n-1)
 	return err
 }
 
@@ -259,7 +274,7 @@ func (h *Harness) startTurn(r run, n int) ([]input, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, h.now().UnixMilli()); err != nil {
+	if err := openAttempt(tx, r, n, h.now()); err != nil {
 		return nil, err
 	}
 	return joined, tx.Commit()
@@ -277,13 +292,31 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 	if !retryAt.IsZero() {
 		at = sql.NullInt64{Int64: retryAt.UnixMilli(), Valid: true}
 	}
-	ended = !at.Valid && (msg.StopReason != model.Stop || len(msg.ToolCalls()) == 0)
 
 	tx, err := h.db.Begin()
 	if err != nil {
 		return false, nil, err
 	}
 	defer tx.Rollback()
+
+	// A summary ends its run only when no message waits for an answer, as
+	// when the user asked for it with nothing going on.
+	var summary, asked bool
+	err = tx.QueryRow(`SELECT compaction IS NOT NULL,
+		EXISTS (SELECT 1 FROM inputs WHERE run_id = ? AND state = 'joined' AND compact = 0)
+		FROM attempts WHERE run_id = ? AND number = ?`, r.id, r.id, n).Scan(&summary, &asked)
+	if err != nil {
+		return false, nil, err
+	}
+	switch {
+	case at.Valid:
+	case msg.StopReason != model.Stop:
+		ended = true
+	case summary:
+		ended = !asked
+	default:
+		ended = len(msg.ToolCalls()) == 0
+	}
 
 	for i, p := range msg.Content {
 		switch p := p.(type) {
@@ -608,7 +641,7 @@ func load(q querier, r run) (runState, error) {
 		var a attemptState
 		var reason, failure, kind sql.NullString
 		var retryAt sql.NullInt64
-		if err := rows.Scan(&a.n, &a.ended, &reason, &failure, &kind, &retryAt, &a.usage.Input, &a.usage.Output); err != nil {
+		if err := rows.Scan(&a.n, &a.ended, &reason, &failure, &kind, &retryAt, &a.usage.Input, &a.usage.Output, &a.compaction); err != nil {
 			return err
 		}
 		a.reason, a.failure = model.StopReason(reason.String), failure.String
@@ -623,7 +656,7 @@ func load(q querier, r run) (runState, error) {
 		byNumber[a.n] = len(s.attempts)
 		s.attempts = append(s.attempts, a)
 		return nil
-	}, `SELECT number, ended_ms IS NOT NULL, stop_reason, failure, failure_kind, retry_at_ms, input_tokens, output_tokens
+	}, `SELECT number, ended_ms IS NOT NULL, stop_reason, failure, failure_kind, retry_at_ms, input_tokens, output_tokens, COALESCE(compaction, 0)
 		FROM attempts WHERE run_id = ? ORDER BY number`, r.id)
 	if err != nil {
 		return runState{}, err
@@ -719,13 +752,13 @@ func inputs(q querier, run int64) ([]input, error) {
 	err := each(q, func(rows *sql.Rows) error {
 		var in input
 		var sent int64
-		if err := rows.Scan(&in.id, &in.text, &in.key, &sent, &in.state, &in.after); err != nil {
+		if err := rows.Scan(&in.id, &in.text, &in.key, &sent, &in.state, &in.after, &in.compact); err != nil {
 			return err
 		}
 		in.sent = time.UnixMilli(sent)
 		list = append(list, in)
 		return nil
-	}, `SELECT id, text, COALESCE(key, ''), sent_ms, state, COALESCE(after_attempt, 0) FROM inputs WHERE run_id = ? ORDER BY id`, run)
+	}, `SELECT id, text, COALESCE(key, ''), sent_ms, state, COALESCE(after_attempt, 0), compact FROM inputs WHERE run_id = ? ORDER BY id`, run)
 	return list, err
 }
 
@@ -739,57 +772,217 @@ func joinedAfter(list []input, n int) []input {
 	return joined
 }
 
+// A compaction request is not one of the inputs a turn answers.
 func storedInputs(list []input) []Input {
 	var out []Input
 	for _, in := range list {
-		out = append(out, in.stored())
+		if !in.compact {
+			out = append(out, in.stored())
+		}
 	}
 	return out
 }
 
 func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
-	list, err := runs(h.db, id, Window{}, r.ordinal)
+	summary, segs, err := activeHistory(h.db, id, r)
 	if err != nil {
 		return nil, err
 	}
 	var msgs []model.HistoryMessage
-	for _, sr := range list {
-		ins, err := inputs(h.db, sr.id)
-		if err != nil {
-			return nil, err
-		}
-		for _, in := range joinedAfter(ins, 0) {
-			msgs = append(msgs, in.message())
-		}
-		s, err := load(h.db, sr.run)
-		if err != nil {
-			return nil, err
-		}
-		for i, a := range s.attempts {
-			final := sr.reason != "" && i == len(s.attempts)-1
-			if !a.closesTurn() && !final {
-				continue
-			}
-			reason := sr.reason
-			if a.closesTurn() {
-				reason = model.Stop
-			}
-			msg, err := message(h.db, sr.id, a, sr.model, reason)
-			if err != nil {
-				return nil, err
-			}
-			msgs = append(msgs, msg)
-			for _, c := range a.calls {
-				if c.result != nil {
-					msgs = append(msgs, *c.result)
-				}
-			}
-			for _, in := range joinedAfter(ins, a.n) {
-				msgs = append(msgs, in.message())
-			}
-		}
+	if summary != "" {
+		msgs = append(msgs, summaryMessage(summary))
+	}
+	for _, s := range segs {
+		msgs = append(msgs, s.msgs...)
 	}
 	return msgs, nil
+}
+
+// boundary is where a turn starts: after attempt after of run run, 0 being
+// the run's start.
+type boundary struct {
+	run   int64
+	after int
+}
+
+// segment is one turn of history: the inputs that joined at its start, then
+// the answer to them and the answer's tool results.
+type segment struct {
+	at   boundary
+	msgs []model.HistoryMessage
+}
+
+// activeHistory returns what a turn of run through sends: the summary of
+// the newest compaction placed so far, empty if none, and the turns it kept
+// and every turn after, through those stored so far.
+func activeHistory(q querier, id ID, through run) (summary string, segs []segment, err error) {
+	var from boundary
+	var fromOrdinal, summaryAttempt int
+	var summaryRun int64
+	err = q.QueryRow(`SELECT c.kept_run, c.kept_after, kept.ordinal, a.run_id, a.number
+		FROM compactions c
+		JOIN attempts a ON a.run_id = c.run_id AND a.compaction = c.attempt_no AND a.stop_reason = 'stop'
+		JOIN runs r ON r.id = c.run_id
+		JOIN runs kept ON kept.id = c.kept_run
+		WHERE r.conversation_id = ? AND r.ordinal <= ?
+		ORDER BY r.ordinal DESC, a.number DESC LIMIT 1`, id.s, through.ordinal).
+		Scan(&from.run, &from.after, &fromOrdinal, &summaryRun, &summaryAttempt)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return "", nil, err
+	default:
+		msg, err := message(q, summaryRun, attemptState{n: summaryAttempt}, through.model, model.Stop)
+		if err != nil {
+			return "", nil, err
+		}
+		summary = msg.Text()
+	}
+
+	list, err := runs(q, id, Window{From: fromOrdinal}, through.ordinal)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, sr := range list {
+		ins, err := inputs(q, sr.id)
+		if err != nil {
+			return "", nil, err
+		}
+		s, err := load(q, sr.run)
+		if err != nil {
+			return "", nil, err
+		}
+		start := 0
+		if sr.id == from.run {
+			start = from.after
+		}
+		seg := segment{at: boundary{sr.id, start}}
+		join := func(after int) {
+			for _, in := range joinedAfter(ins, after) {
+				if !in.compact {
+					seg.msgs = append(seg.msgs, in.message())
+				}
+			}
+		}
+		join(start)
+		for i, a := range s.attempts {
+			if a.n <= start {
+				continue
+			}
+			final := sr.reason != "" && i == len(s.attempts)-1
+			if !a.summary() && (a.closesTurn() || final) {
+				reason := sr.reason
+				if a.closesTurn() {
+					reason = model.Stop
+				}
+				msg, err := message(q, sr.id, a, sr.model, reason)
+				if err != nil {
+					return "", nil, err
+				}
+				seg.msgs = append(seg.msgs, msg)
+				for _, c := range a.calls {
+					if c.result != nil {
+						seg.msgs = append(seg.msgs, *c.result)
+					}
+				}
+			}
+			if a.closesTurn() || a.placed() {
+				if len(seg.msgs) > 0 {
+					segs = append(segs, seg)
+				}
+				seg = segment{at: boundary{sr.id, a.n}}
+			}
+			join(a.n)
+		}
+		if len(seg.msgs) > 0 {
+			segs = append(segs, seg)
+		}
+	}
+	return summary, segs, nil
+}
+
+// openAttempt inserts attempt n of r, which starts a turn. When compaction
+// requests joined just before it, it asks for a summary instead, and the
+// same commit pins the turns the summary covers, so that a retry after a
+// crash asks for the same summary.
+func openAttempt(tx *sql.Tx, r run, n int, now time.Time) error {
+	var requested bool
+	var focus []string
+	err := each(tx, func(rows *sql.Rows) error {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return err
+		}
+		requested = true
+		if text != "" {
+			focus = append(focus, text)
+		}
+		return nil
+	}, `SELECT text FROM inputs WHERE run_id = ? AND state = 'joined' AND compact = 1 AND COALESCE(after_attempt, 0) = ? ORDER BY id`, r.id, n-1)
+	if err != nil {
+		return err
+	}
+	if !requested {
+		_, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms) VALUES (?, ?, ?)`, r.id, n, now.UnixMilli())
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO attempts (run_id, number, started_ms, compaction) VALUES (?, ?, ?, ?)`, r.id, n, now.UnixMilli(), n); err != nil {
+		return err
+	}
+
+	var conv string
+	if err := tx.QueryRow(`SELECT conversation_id FROM runs WHERE id = ?`, r.id).Scan(&conv); err != nil {
+		return err
+	}
+	_, segs, err := activeHistory(tx, ID{conv}, r)
+	if err != nil {
+		return err
+	}
+	at := boundary{r.id, n - 1}
+	if len(segs) > 0 && segs[len(segs)-1].at == at {
+		segs = segs[:len(segs)-1]
+	}
+	tokens := make([]int, len(segs))
+	for i, s := range segs {
+		for _, m := range s.msgs {
+			tokens[i] += estimate(m)
+		}
+	}
+	kept := at
+	if i := cut(tokens, keepTokens); i < len(segs) {
+		kept = segs[i].at
+	}
+	_, err = tx.Exec(`INSERT INTO compactions (run_id, attempt_no, reason, focus, kept_run, kept_after) VALUES (?, ?, 'manual', ?, ?, ?)`,
+		r.id, n, strings.Join(focus, "\n"), kept.run, kept.after)
+	return err
+}
+
+// summaryFor asks for the summary of the compaction that attempt
+// compaction of r opened: of the summary before it and the turns before
+// the first turn it keeps.
+func (h *Harness) summaryFor(id ID, r run, compaction int) (model.Request, error) {
+	var focus string
+	var kept boundary
+	err := h.db.QueryRow(`SELECT focus, kept_run, kept_after FROM compactions WHERE run_id = ? AND attempt_no = ?`, r.id, compaction).
+		Scan(&focus, &kept.run, &kept.after)
+	if err != nil {
+		return model.Request{}, err
+	}
+	summary, segs, err := activeHistory(h.db, id, r)
+	if err != nil {
+		return model.Request{}, err
+	}
+	var msgs []model.HistoryMessage
+	if summary != "" {
+		msgs = append(msgs, summaryMessage(summary))
+	}
+	for _, s := range segs {
+		if s.at == kept {
+			break
+		}
+		msgs = append(msgs, s.msgs...)
+	}
+	return summaryRequest(r.model, msgs, focus), nil
 }
 
 func message(q querier, run int64, a attemptState, slug string, reason model.StopReason) (model.Message, error) {
@@ -901,6 +1094,10 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 		}
 		turn := Turn{Inputs: storedInputs(joinedAfter(ins, 0))}
 		for i, a := range s.attempts {
+			if a.summary() {
+				turn.Inputs = append(turn.Inputs, storedInputs(joinedAfter(ins, a.n))...)
+				continue
+			}
 			msg, err := message(tx, sr.id, a, sr.model, a.reason)
 			if err != nil {
 				return Conversation{}, err
