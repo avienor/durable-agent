@@ -311,8 +311,9 @@ func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, ret
 			}
 		}
 	}
-	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ?, failure_kind = ?, retry_at_ms = ? WHERE run_id = ? AND number = ?`,
-		now, msg.StopReason, why, kind, at, r.id, n)
+	_, err = tx.Exec(`UPDATE attempts SET ended_ms = ?, stop_reason = ?, failure = ?, failure_kind = ?, retry_at_ms = ?, input_tokens = ?, output_tokens = ?
+		WHERE run_id = ? AND number = ?`,
+		now, msg.StopReason, why, kind, at, msg.Usage.Input, msg.Usage.Output, r.id, n)
 	if err != nil {
 		return false, nil, err
 	}
@@ -607,7 +608,7 @@ func load(q querier, r run) (runState, error) {
 		var a attemptState
 		var reason, failure, kind sql.NullString
 		var retryAt sql.NullInt64
-		if err := rows.Scan(&a.n, &a.ended, &reason, &failure, &kind, &retryAt); err != nil {
+		if err := rows.Scan(&a.n, &a.ended, &reason, &failure, &kind, &retryAt, &a.usage.Input, &a.usage.Output); err != nil {
 			return err
 		}
 		a.reason, a.failure = model.StopReason(reason.String), failure.String
@@ -622,7 +623,8 @@ func load(q querier, r run) (runState, error) {
 		byNumber[a.n] = len(s.attempts)
 		s.attempts = append(s.attempts, a)
 		return nil
-	}, `SELECT number, ended_ms IS NOT NULL, stop_reason, failure, failure_kind, retry_at_ms FROM attempts WHERE run_id = ? ORDER BY number`, r.id)
+	}, `SELECT number, ended_ms IS NOT NULL, stop_reason, failure, failure_kind, retry_at_ms, input_tokens, output_tokens
+		FROM attempts WHERE run_id = ? ORDER BY number`, r.id)
 	if err != nil {
 		return runState{}, err
 	}
@@ -772,7 +774,7 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 			if a.closesTurn() {
 				reason = model.Stop
 			}
-			msg, err := message(h.db, sr.id, a.n, sr.model, reason)
+			msg, err := message(h.db, sr.id, a, sr.model, reason)
 			if err != nil {
 				return nil, err
 			}
@@ -790,7 +792,7 @@ func (h *Harness) history(id ID, r run) ([]model.HistoryMessage, error) {
 	return msgs, nil
 }
 
-func message(q querier, run int64, n int, slug string, reason model.StopReason) (model.Message, error) {
+func message(q querier, run int64, a attemptState, slug string, reason model.StopReason) (model.Message, error) {
 	texts := map[int]*strings.Builder{}
 	opaque := map[int]string{}
 	calls := map[int]model.ToolCall{}
@@ -809,7 +811,7 @@ func message(q querier, run int64, n int, slug string, reason model.StopReason) 
 		texts[part].WriteString(text)
 		grow(part)
 		return nil
-	}, `SELECT part_no, text FROM deltas WHERE run_id = ? AND attempt_no = ? ORDER BY seq`, run, n)
+	}, `SELECT part_no, text FROM deltas WHERE run_id = ? AND attempt_no = ? ORDER BY seq`, run, a.n)
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -822,7 +824,7 @@ func message(q querier, run int64, n int, slug string, reason model.StopReason) 
 		opaque[part] = o
 		grow(part)
 		return nil
-	}, `SELECT part_no, opaque FROM parts WHERE run_id = ? AND attempt_no = ?`, run, n)
+	}, `SELECT part_no, opaque FROM parts WHERE run_id = ? AND attempt_no = ?`, run, a.n)
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -835,12 +837,12 @@ func message(q querier, run int64, n int, slug string, reason model.StopReason) 
 		calls[part] = c
 		grow(part)
 		return nil
-	}, `SELECT part_no, call_id, name, arguments, opaque FROM tool_calls WHERE run_id = ? AND attempt_no = ?`, run, n)
+	}, `SELECT part_no, call_id, name, arguments, opaque FROM tool_calls WHERE run_id = ? AND attempt_no = ?`, run, a.n)
 	if err != nil {
 		return model.Message{}, err
 	}
 
-	msg := model.Message{Role: model.RoleAssistant, Model: slug, StopReason: reason}
+	msg := model.Message{Role: model.RoleAssistant, Model: slug, StopReason: reason, Usage: a.usage}
 	for part := range size {
 		if c, ok := calls[part]; ok {
 			msg.Content = append(msg.Content, c)
@@ -899,7 +901,7 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 		}
 		turn := Turn{Inputs: storedInputs(joinedAfter(ins, 0))}
 		for i, a := range s.attempts {
-			msg, err := message(tx, sr.id, a.n, sr.model, a.reason)
+			msg, err := message(tx, sr.id, a, sr.model, a.reason)
 			if err != nil {
 				return Conversation{}, err
 			}

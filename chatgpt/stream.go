@@ -55,12 +55,17 @@ type wireResponse struct {
 	IncompleteDetails *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
+	Usage *struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
 }
 
 type answer struct {
 	model    string
 	parts    []*outPart
 	byOutput map[int]*outPart
+	usage    model.Usage
 }
 
 type outPart struct {
@@ -71,7 +76,7 @@ type outPart struct {
 }
 
 func (a *answer) message(reason model.StopReason) model.Message {
-	m := model.Message{Role: model.RoleAssistant, StopReason: reason, Model: a.model}
+	m := model.Message{Role: model.RoleAssistant, StopReason: reason, Model: a.model, Usage: a.usage}
 	for _, p := range a.parts {
 		if p.call != nil {
 			m.Content = append(m.Content, *p.call)
@@ -133,6 +138,9 @@ func (a *answer) read(ctx context.Context, resp *http.Response, onText func(mode
 }
 
 func (a *answer) apply(ev event, requestID string, onText func(model.TextDelta) error) (done bool, err error) {
+	if ev.Response != nil && ev.Response.Usage != nil {
+		a.usage = model.Usage{Input: ev.Response.Usage.InputTokens, Output: ev.Response.Usage.OutputTokens}
+	}
 	switch ev.Type {
 	case "response.output_item.added":
 		if ev.Item != nil && ev.Item.Type == "message" {

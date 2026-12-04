@@ -154,6 +154,20 @@ func TestAbortMidAnswerKeepsText(t *testing.T) {
 	}
 }
 
+func TestReadKeepsTheTokensAnAnswerTook(t *testing.T) {
+	usage := model.Usage{Input: 1200, Output: 30}
+	h := open(t, &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris.")}, usage: usage}}})
+	id, _ := ask(t, h, ID{}, "gpt-test", "Capital of France?")
+
+	conv, err := h.Read(id, Window{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := conv.Runs[0].Turns[0].Attempts[0].Answer.Usage; got != usage {
+		t.Errorf("usage = %+v, want %+v", got, usage)
+	}
+}
+
 type pointerCall struct{}
 
 func (pointerCall) Turn(ctx context.Context, req model.Request, onText func(model.TextDelta) error) (model.Message, error) {

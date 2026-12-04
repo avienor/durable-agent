@@ -24,6 +24,7 @@ type attemptState struct {
 	failure string
 	kind    FailureKind
 	retryAt time.Time
+	usage   model.Usage
 	calls   []callState
 }
 

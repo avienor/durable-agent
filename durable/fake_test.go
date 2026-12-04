@@ -22,6 +22,7 @@ type fakeReply struct {
 	crash  bool
 	hang   bool
 	calls  []model.ToolCall
+	usage  model.Usage
 }
 
 func crash(t *testing.T, f func()) {
@@ -42,7 +43,7 @@ func (f *fakeModel) Turn(ctx context.Context, req model.Request, onText func(mod
 	r := f.replies[0]
 	f.replies = f.replies[1:]
 
-	msg := model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop}
+	msg := model.Message{Role: model.RoleAssistant, Model: req.Model, StopReason: model.Stop, Usage: r.usage}
 	var texts []string
 	content := func() []model.Part {
 		var parts []model.Part

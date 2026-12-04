@@ -8,7 +8,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 6
+const schemaVersion = 7
 
 const schemaV1 = `
 CREATE TABLE conversations (
@@ -145,6 +145,12 @@ const schemaV6 = `
 ALTER TABLE inputs ADD COLUMN sent_ms INTEGER NOT NULL DEFAULT 0;
 `
 
+// Zero tokens means the server reported none, as in model.Usage.
+const schemaV7 = `
+ALTER TABLE attempts ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE attempts ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;
+`
+
 func openDB(path string, busy func() error) (*sql.DB, error) {
 	// SQLite leaves foreign keys off unless asked. _txlock=immediate takes the
 	// write lock at BEGIN, so a second writer waits there (up to busy_timeout)
@@ -214,7 +220,7 @@ func ensureSchema(db *sql.DB, path string, busy func() error) error {
 	return tx.Commit()
 }
 
-var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5, upgradeToV6}
+var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5, upgradeToV6, upgradeToV7}
 
 func upgrade(tx *sql.Tx, from int) error {
 	for v := from; v < schemaVersion; v++ {
@@ -267,4 +273,9 @@ func upgradeToV6(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func upgradeToV7(tx *sql.Tx) error {
+	_, err := tx.Exec(schemaV7)
+	return err
 }

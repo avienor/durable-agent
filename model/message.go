@@ -34,6 +34,15 @@ type Message struct {
 	// Sent is when the user wrote the message, in the time zone the model
 	// is told it in. Zero for assistant messages.
 	Sent time.Time
+
+	// Usage is zero for user messages and when the server reported none.
+	Usage Usage
+}
+
+// Usage is the tokens one request took, as the server counted them.
+type Usage struct {
+	Input  int // the request's tokens, cached ones included
+	Output int // the answer's tokens, reasoning included
 }
 
 // HistoryMessage is one entry in the history a request sends: a Message or

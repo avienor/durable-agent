@@ -141,6 +141,19 @@ func TestTurnStreamsAnAnswer(t *testing.T) {
 	]`)
 }
 
+// The tokens come from the usage the server reports with the response.
+func TestTurnReportsUsage(t *testing.T) {
+	c, _ := newFake(t, stream(t, "completed.sse"))
+
+	msg, err := c.Turn(t.Context(), ask("Capital of France?"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (model.Usage{Input: 12, Output: 3}); msg.Usage != want {
+		t.Errorf("usage = %+v, want %+v", msg.Usage, want)
+	}
+}
+
 // An answer sent back as history carries what OpenAI needs to recognise it:
 // its item ID and phase.
 func TestTurnSendsAnswersBackAsHistory(t *testing.T) {
