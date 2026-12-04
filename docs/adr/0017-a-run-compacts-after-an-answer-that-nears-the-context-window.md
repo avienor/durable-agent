@@ -13,4 +13,4 @@ The check runs after an answer and between tool rounds. An answer that passes th
 
 - `ask` returns after the summary of an answer that passed the limit, not right after the answer.
 - A run whose summary failed after a good answer ends failed, and the answer stays in the history.
-- An error from `Config.ContextWindow` turns compaction off for that run. A request that then overflows is the next step's concern.
+- An error from `Config.ContextWindow` turns compaction off for that run. A request that then does not fit is summarized and asked again, as ADR-0018 records.

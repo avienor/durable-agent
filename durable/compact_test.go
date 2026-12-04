@@ -41,7 +41,7 @@ func TestSummaryRequestShortensToolResults(t *testing.T) {
 		}},
 		model.ToolResultMessage{CallID: "c1", Name: "read", Text: long},
 	}
-	req := summaryRequest("gpt-a", history, "keep the file names")
+	req := summaryRequest("gpt-a", history, "keep the file names", 0)
 
 	if req.Model != "gpt-a" || len(req.Tools) != 0 || len(req.Messages) != 1 {
 		t.Fatalf("request = %+v, want one message to gpt-a and no tools", req)

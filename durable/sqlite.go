@@ -160,7 +160,10 @@ ALTER TABLE attempts ADD COLUMN compaction INTEGER CHECK (compaction >= 1);
 
 -- kept_run and kept_after name the first turn sent as it is: the one that
 -- starts with the inputs joined after attempt kept_after of kept_run, 0
--- being the run's start.
+-- being the run's start. budget is the estimated tokens the conversation
+-- in the summary request may take, 0 being no limit. A partial summary
+-- covers only the oldest turns that fit the budget, and another compaction
+-- follows it for the rest.
 CREATE TABLE compactions (
 	run_id     INTEGER NOT NULL,
 	attempt_no INTEGER NOT NULL,
@@ -168,6 +171,8 @@ CREATE TABLE compactions (
 	focus      TEXT NOT NULL,
 	kept_run   INTEGER NOT NULL REFERENCES runs(id),
 	kept_after INTEGER NOT NULL CHECK (kept_after >= 0),
+	budget     INTEGER NOT NULL CHECK (budget >= 0),
+	partial    INTEGER NOT NULL CHECK (partial IN (0, 1)),
 	PRIMARY KEY (run_id, attempt_no),
 	FOREIGN KEY (run_id, attempt_no) REFERENCES attempts(run_id, number)
 ) STRICT;

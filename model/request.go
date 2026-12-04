@@ -48,4 +48,8 @@ var (
 	// ErrUsageLimit matches a failure that means the user's usage ran out.
 	// It does not pass after a few seconds.
 	ErrUsageLimit = errors.New("usage limit reached")
+
+	// ErrContextOverflow matches a request the model refused because it
+	// does not fit in the context window. The same request fails again.
+	ErrContextOverflow = errors.New("request exceeds the context window")
 )

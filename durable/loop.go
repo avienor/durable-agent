@@ -142,7 +142,7 @@ func next(s runState) (step, error) {
 }
 
 func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, error) {
-	limit := h.limit(ctx, r.model)
+	window := h.window(ctx, r.model)
 	for {
 		if closed(ctx) {
 			return nil, errClosed
@@ -160,12 +160,17 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 		}
 		switch st := st.(type) {
 		case sendAttempt:
+			if st.compaction == st.n {
+				if err := h.budgetSummary(r, st.n, window); err != nil {
+					return nil, err
+				}
+			}
 			msg, err := h.attempt(ctx, id, r, st, f.emit)
 			if closed(ctx) {
 				return nil, errClosed
 			}
 			at, _ := h.retryAt(st.nth, msg, err)
-			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model, limit)
+			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model, window)
 			if serr != nil {
 				return nil, errors.Join(err, serr)
 			}
@@ -189,7 +194,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return end, err
 			}
 		case startTurn:
-			joined, err := h.startTurn(r, st.n, limit)
+			joined, err := h.startTurn(r, st.n, window)
 			if err != nil {
 				return nil, err
 			}
@@ -217,22 +222,16 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 	}
 }
 
-// limit returns how many tokens a turn may take before a summary replaces
-// the turns before it, or 0 for no limit. It leaves free 15% of the
-// window, or 16384 tokens when that is more and fits, as oh-my-pi does.
-func (h *Harness) limit(ctx context.Context, slug string) int {
+// window returns the model's context window, or 0 when it is not known.
+func (h *Harness) window(ctx context.Context, slug string) int {
 	if h.cfg.ContextWindow == nil {
 		return 0
 	}
 	w, err := h.cfg.ContextWindow(ctx, slug)
-	if err != nil || w <= 0 {
+	if err != nil {
 		return 0
 	}
-	free := max(w*15/100, 16_384)
-	if free >= w {
-		free = w * 15 / 100
-	}
-	return w - free
+	return max(w, 0)
 }
 
 func ending(msg model.Message, err error) Event {

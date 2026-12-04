@@ -344,6 +344,31 @@ func TestTurnUsageLimitMidStream(t *testing.T) {
 	}
 }
 
+// The stream event is the one Codex's tests record for a request that did
+// not fit (codex-rs/codex-api/src/sse/responses.rs).
+func TestTurnContextOverflow(t *testing.T) {
+	failed := `event: response.failed
+data: {"type":"response.failed","sequence_number":3,"response":{"id":"resp_1","object":"response","status":"failed","error":{"code":"context_length_exceeded","message":"Your input exceeds the context window of this model. Please adjust your input and try again."},"usage":null}}
+
+`
+	tests := map[string]http.HandlerFunc{
+		"refused": reply(http.StatusBadRequest, `{"error": {"code": "context_length_exceeded", "message": "Your input exceeds the context window of this model.", "param": "input"}}`),
+		"mid-stream": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, failed)
+		},
+	}
+	for name, handler := range tests {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newFake(t, handler)
+			_, err := c.Turn(t.Context(), ask("Capital of France?"), nil)
+			if !errors.Is(err, model.ErrContextOverflow) || errors.Is(err, model.ErrBusy) {
+				t.Errorf("err = %v, want it to match ErrContextOverflow and not ErrBusy", err)
+			}
+		})
+	}
+}
+
 func TestTurnRefused(t *testing.T) {
 	tests := []struct {
 		name       string

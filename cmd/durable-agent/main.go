@@ -458,9 +458,12 @@ func showCompactions(r durable.Run, before int) {
 		if cp.Before != before {
 			continue
 		}
-		if cp.Reason == durable.CompactThreshold {
+		switch cp.Reason {
+		case durable.CompactThreshold:
 			fmt.Println("compacted: the conversation neared the model's context window")
-		} else {
+		case durable.CompactOverflow:
+			fmt.Println("compacted: a request did not fit in the model's context window")
+		default:
 			fmt.Printf("user: /compact %s\n", cp.Focus)
 		}
 		for n, a := range cp.Attempts {
@@ -550,6 +553,8 @@ func (p *printer) print(ev durable.Event) error {
 			return p.line(fmt.Sprintf("compacting: retrying, attempt %d", ev.Attempt))
 		case ev.Reason == durable.CompactThreshold:
 			return p.line("compacting: the conversation nears the model's context window, so older turns become a summary")
+		case ev.Reason == durable.CompactOverflow:
+			return p.line("compacting: the request did not fit in the model's context window, so older turns become a summary")
 		}
 		return p.line("compacting: summarizing older turns")
 	case durable.Compacted:

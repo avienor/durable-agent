@@ -23,6 +23,10 @@ const UsageURL = "https://chatgpt.com/settings/usage"
 
 const codeUsageLimit = "subscription_sharing_usage_limit_exceeded"
 
+// Codex reads this code as a request that did not fit
+// (codex-rs/codex-api/src/error.rs).
+const codeContextOverflow = "context_length_exceeded"
+
 // A reasoning model may send nothing while it thinks, so this is minutes,
 // not seconds.
 const streamIdle = 5 * time.Minute
@@ -69,6 +73,8 @@ func (e *Error) Is(target error) bool {
 		return usage
 	case model.ErrBusy:
 		return e.HTTPStatus >= 500 || e.HTTPStatus == http.StatusTooManyRequests && !usage
+	case model.ErrContextOverflow:
+		return e.Code == codeContextOverflow
 	}
 	return false
 }

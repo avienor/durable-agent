@@ -169,6 +169,7 @@ type CompactionReason string
 const (
 	CompactManual    CompactionReason = "manual"    // the user sent an Input with Compact
 	CompactThreshold CompactionReason = "threshold" // a turn's tokens neared the context window
+	CompactOverflow  CompactionReason = "overflow"  // a request did not fit in the context window
 )
 
 // Summary returns the summary, and false while there is none: the
