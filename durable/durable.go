@@ -144,6 +144,27 @@ type Run struct {
 	Turns      []Turn
 	Waiting    []Input // inputs stored but not yet joined, while the run is unfinished
 	Dropped    []Input // inputs never sent: the run failed or was aborted before they joined
+
+	// Compactions are the summaries the run asked for, in order.
+	Compactions []Compaction
+}
+
+// Compaction is a summary that later requests send in place of the turns
+// before the ones it kept. Read still returns every turn it covers.
+type Compaction struct {
+	Focus    string    // what the user asked the summary to keep, or empty
+	Before   int       // the index in Run.Turns of the turn after it; len(Turns) if none came
+	Attempts []Attempt // its requests for the summary; only the last one can have stopped
+}
+
+// Summary returns the summary, and false while there is none: the
+// compaction is going on, failed or was aborted.
+func (c Compaction) Summary() (string, bool) {
+	last := c.Attempts[len(c.Attempts)-1].Answer
+	if last.StopReason != model.Stop {
+		return "", false
+	}
+	return last.Text(), true
 }
 
 // Turn is one response from the model: the inputs that joined just before

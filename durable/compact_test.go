@@ -79,6 +79,18 @@ func TestCompactReplacesOlderTurnsWithASummary(t *testing.T) {
 	if !slices.Contains(evs, Event(Compacted{Summary: "The user asked for capitals."})) || end(evs) != (RunAnswered{}) {
 		t.Errorf("events = %+v, want Compacted with the summary, then RunAnswered", evs)
 	}
+	conv, err := h.Read(id, Window{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compacted := conv.Runs[2]
+	if len(compacted.Turns) != 0 || len(compacted.Compactions) != 1 {
+		t.Fatalf("the run that compacted = %+v, want one compaction and no turn", compacted)
+	}
+	cp := compacted.Compactions[0]
+	if summary, ok := cp.Summary(); !ok || summary != "The user asked for capitals." || cp.Focus != "keep the countries" || cp.Before != 0 {
+		t.Errorf("compaction = %+v with summary %q, %v; want the summary, the focus, before turn 0", cp, summary, ok)
+	}
 
 	summarized := m.requests[2].Messages[0].(model.Message).Text()
 	if !strings.Contains(summarized, "Capital of France?") || strings.Contains(summarized, "Capital of Italy?") ||
@@ -152,6 +164,13 @@ func TestCompactQueuedDuringACallRunsBeforeTheNextTurn(t *testing.T) {
 	}
 	if sent := m.requests[2].Messages; len(sent) != 1 || !strings.Contains(sent[0].(model.Message).Text(), "<summary>\nRan the tests.\n</summary>") {
 		t.Errorf("history after the summary = %+v, want the summary alone", sent)
+	}
+	conv, err := h.Read(c.ID(), Window{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := conv.Runs[0]; len(r.Turns) != 2 || len(r.Compactions) != 1 || r.Compactions[0].Before != 1 {
+		t.Errorf("Read = %+v, want two turns with the compaction between them", r)
 	}
 }
 

@@ -200,7 +200,7 @@ func chat(args []string) (err error) {
 	signal.Notify(interrupts, os.Interrupt)
 	defer signal.Stop(interrupts)
 
-	fmt.Fprintf(os.Stderr, "conversation %s: each line is sent. Ctrl-C stops a run, Ctrl-D leaves.\n", c.ID())
+	fmt.Fprintf(os.Stderr, "conversation %s: each line is sent, and /compact [focus] summarizes older turns. Ctrl-C stops a run, Ctrl-D leaves.\n", c.ID())
 	if c.Resumed() {
 		fmt.Fprintln(os.Stderr, "going on with the run that was cut off")
 	}
@@ -222,8 +222,15 @@ func chat(args []string) (err error) {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			if _, err := c.Send(durable.Input{Text: line}); err != nil {
-				return err
+			in := durable.Input{Text: line}
+			if focus, ok := strings.CutPrefix(line, "/compact"); ok && (focus == "" || focus[0] == ' ') {
+				in = durable.Input{Compact: true, Text: strings.TrimSpace(focus)}
+			}
+			if _, err := c.Send(in); err != nil {
+				if !in.Compact {
+					return err
+				}
+				fmt.Fprintln(os.Stderr, "durable-agent:", err)
 			}
 		case <-interrupts:
 			if err := c.Abort(); err != nil {
@@ -405,6 +412,7 @@ func show(arg string) error {
 	for _, r := range c.Runs {
 		answer, ok := r.Answer()
 		for i, turn := range r.Turns {
+			showCompactions(r, i)
 			for _, in := range turn.Inputs {
 				fmt.Printf("user: %s\n", in.Text)
 			}
@@ -422,15 +430,16 @@ func show(arg string) error {
 			}
 			showCalls(turn.Calls)
 		}
-		if !ok {
+		showCompactions(r, len(r.Turns))
+		if r.StopReason == "" {
 			fmt.Printf("assistant: unfinished; run durable-agent resume %s\n", id)
 			for _, in := range r.Waiting {
 				fmt.Printf("  waiting: %s\n", in.Text)
 			}
 			continue
 		}
-		fmt.Printf("assistant (%s, %s): %s\n", answer.Model, answer.StopReason, answer.Text())
-		if len(r.Turns) > 0 {
+		if ok {
+			fmt.Printf("assistant (%s, %s): %s\n", answer.Model, answer.StopReason, answer.Text())
 			showCalls(r.Turns[len(r.Turns)-1].Calls)
 		}
 		if r.Failure != "" {
@@ -441,6 +450,23 @@ func show(arg string) error {
 		}
 	}
 	return nil
+}
+
+func showCompactions(r durable.Run, before int) {
+	for _, cp := range r.Compactions {
+		if cp.Before != before {
+			continue
+		}
+		fmt.Printf("user: /compact %s\n", cp.Focus)
+		for n, a := range cp.Attempts {
+			if a.Failure != "" {
+				fmt.Printf("  attempt %d failed: %s\n", n+1, a.Failure)
+			}
+		}
+		if summary, ok := cp.Summary(); ok {
+			fmt.Printf("summary:\n%s\n", indent(summary, "  "))
+		}
+	}
 }
 
 func showCalls(calls []durable.Call) {
@@ -507,8 +533,19 @@ func (p *printer) print(ev durable.Event) error {
 		if p.waiting == nil {
 			p.waiting = map[durable.InputID]string{}
 		}
-		p.waiting[ev.Input] = ev.Text
-		return p.line("waiting: " + ev.Text)
+		text := ev.Text
+		if ev.Compact {
+			text = strings.TrimSpace("/compact " + ev.Text)
+		}
+		p.waiting[ev.Input] = text
+		return p.line("waiting: " + text)
+	case durable.Compacting:
+		if ev.Attempt == 1 {
+			return p.line("compacting: summarizing older turns")
+		}
+		return p.line(fmt.Sprintf("compacting: retrying, attempt %d", ev.Attempt))
+	case durable.Compacted:
+		return p.line("compacted. Later requests send this summary in place of the older turns:\n" + indent(ev.Summary, "  "))
 	case durable.InputJoined:
 		if text, ok := p.waiting[ev.Input]; ok {
 			delete(p.waiting, ev.Input)

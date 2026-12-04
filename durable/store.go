@@ -1094,10 +1094,6 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 		}
 		turn := Turn{Inputs: storedInputs(joinedAfter(ins, 0))}
 		for i, a := range s.attempts {
-			if a.summary() {
-				turn.Inputs = append(turn.Inputs, storedInputs(joinedAfter(ins, a.n))...)
-				continue
-			}
 			msg, err := message(tx, sr.id, a, sr.model, a.reason)
 			if err != nil {
 				return Conversation{}, err
@@ -1107,7 +1103,22 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 			if err != nil {
 				return Conversation{}, err
 			}
-			turn.Attempts = append(turn.Attempts, Attempt{Answer: msg, Failure: a.failure, Kind: a.kind, Seq: seq})
+			at := Attempt{Answer: msg, Failure: a.failure, Kind: a.kind, Seq: seq}
+			if a.summary() {
+				if a.n == a.compaction {
+					cp := Compaction{Before: len(out.Turns)}
+					err := tx.QueryRow(`SELECT focus FROM compactions WHERE run_id = ? AND attempt_no = ?`, sr.id, a.n).Scan(&cp.Focus)
+					if err != nil {
+						return Conversation{}, err
+					}
+					out.Compactions = append(out.Compactions, cp)
+				}
+				cp := &out.Compactions[len(out.Compactions)-1]
+				cp.Attempts = append(cp.Attempts, at)
+				turn.Inputs = append(turn.Inputs, storedInputs(joinedAfter(ins, a.n))...)
+				continue
+			}
+			turn.Attempts = append(turn.Attempts, at)
 			if !a.closesTurn() && i < len(s.attempts)-1 {
 				continue
 			}

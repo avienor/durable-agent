@@ -50,7 +50,7 @@ type (
 	// turns it covers.
 	Compacted struct{ Summary string }
 	// RunAnswered reports that the model finished an answer, which ends the
-	// run.
+	// run. A run that only compacted ends with it once the summary is stored.
 	RunAnswered struct{}
 	RunFailed   struct {
 		Failure string

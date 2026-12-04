@@ -5,7 +5,7 @@ durable-agent is a durable agent harness: it runs conversations with a model and
 ## Language
 
 **Run**:
-Everything from one user input to the model's final answer to it: one or more turns.
+Everything from one user input to the model's final answer to it: one or more turns. A run that a compaction request starts while nothing else goes on ends when its summary is stored.
 _Avoid_: turn (for the whole exchange), request
 
 **Turn**:
@@ -17,7 +17,7 @@ The stored record of messages between the user and the model, which later runs c
 _Avoid_: session, thread, chat
 
 **Attempt**:
-One request for a turn. A turn that fails and is retried has several attempts. Only the last one becomes the turn's message.
+One request for a turn or for a summary. A request that fails and is retried has several attempts. Only the last one becomes the turn's message or the summary.
 _Avoid_: try, retry (for the request itself)
 
 **Commit**:
@@ -55,3 +55,11 @@ _Avoid_: quota, credits
 **Input key**:
 A name a frontend gives a user input, so that the conversation stores the input once however many times the frontend sends it.
 _Avoid_: request ID, idempotency key, dedupe ID
+
+**Compaction**:
+Replacing the older turns of a conversation with a summary in the requests that follow. The conversation still stores every turn.
+_Avoid_: truncation, pruning, context reset
+
+**Summary**:
+The text the model writes for a compaction. Later requests send it as a user message in place of the turns it covers.
+_Avoid_: handoff, checkpoint, compaction (for the text)
