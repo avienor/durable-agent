@@ -9,7 +9,7 @@ import (
 
 func compact(t *testing.T, h *Harness, id ID) []Event {
 	t.Helper()
-	c, err := h.Open(id, "", "")
+	c, err := h.Open(t.Context(), id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func summaryRequestText(t *testing.T, m *fakeModel, i int) string {
 func TestOverflowCompactsAndAsksAgain(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{overflow, answer("The user asked for capitals."), answer("Berlin.")}}
 	h, id := twoTurns(t, m)
-	c, err := h.Open(id, "", "")
+	c, err := h.Open(t.Context(), id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

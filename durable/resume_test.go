@@ -166,7 +166,7 @@ func TestOpenFindsNothingToResume(t *testing.T) {
 	finished, _ := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 	aborted, _ := ask(t, h, ID{}, "gpt-a", "Capital of Germany?")
 	for name, id := range map[string]ID{"finished": finished, "aborted": aborted} {
-		c, err := h.Open(id, "", "")
+		c, err := h.Open(t.Context(), id, "", "")
 		if err != nil {
 			t.Fatalf("Open of the %s run: %v", name, err)
 		}
@@ -194,7 +194,7 @@ func TestConversationBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	c, err := h.Open(ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestConversationBusy(t *testing.T) {
 		if _, ok := ev.(Text); !ok {
 			return
 		}
-		if _, err := other.Open(c.ID(), "", ""); !errors.Is(err, ErrBusy) {
+		if _, err := other.Open(t.Context(), c.ID(), "", ""); !errors.Is(err, ErrBusy) {
 			t.Errorf("Open from another harness: err = %v, want ErrBusy", err)
 		}
 		if _, err := other.Read(c.ID(), Window{}); err != nil {
@@ -214,7 +214,7 @@ func TestConversationBusy(t *testing.T) {
 	})
 	closeConv(t, c)
 
-	oc, err := other.Open(c.ID(), "", "")
+	oc, err := other.Open(t.Context(), c.ID(), "", "")
 	if err != nil {
 		t.Fatalf("Open from another harness after Close: %v", err)
 	}

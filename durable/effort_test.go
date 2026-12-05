@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/avienor/durable-agent/model"
 )
 
 func sendOn(t *testing.T, h *Harness, id ID, slug string, effort model.Effort, in Input) ID {
 	t.Helper()
-	c, err := h.Open(id, slug, effort)
+	c, err := h.Open(t.Context(), id, slug, effort)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -23,17 +24,20 @@ func sendOn(t *testing.T, h *Harness, id ID, slug string, effort model.Effort, i
 	return c.ID()
 }
 
-// An empty effort is the last run's, as an empty model is, each on its own.
+// An empty effort is the last run's while the model stays the same. Another
+// model starts with the server's choice, as a new conversation does.
 func TestRunsAskWithTheEffort(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{
 		{deltas: []model.TextDelta{text(0, "Paris.")}},
 		{deltas: []model.TextDelta{text(0, "Berlin.")}},
 		{deltas: []model.TextDelta{text(0, "Rome.")}},
+		{deltas: []model.TextDelta{text(0, "Madrid.")}},
 	}}
 	h := open(t, m)
 	id := sendOn(t, h, ID{}, "gpt-a", "high", Input{Text: "Capital of France?"})
 	sendOn(t, h, id, "gpt-b", "", Input{Text: "And Germany?"})
 	sendOn(t, h, id, "", "low", Input{Text: "And Italy?"})
+	sendOn(t, h, id, "", "", Input{Text: "And Spain?"})
 
 	conv, err := h.Read(id, Window{})
 	if err != nil {
@@ -42,7 +46,7 @@ func TestRunsAskWithTheEffort(t *testing.T) {
 	for i, want := range []struct {
 		model  string
 		effort model.Effort
-	}{{"gpt-a", "high"}, {"gpt-b", "high"}, {"gpt-b", "low"}} {
+	}{{"gpt-a", "high"}, {"gpt-b", ""}, {"gpt-b", "low"}, {"gpt-b", "low"}} {
 		if r := m.requests[i]; r.Model != want.model || r.Effort != want.effort {
 			t.Errorf("request %d asked %s at %q, want %s at %q", i+1, r.Model, r.Effort, want.model, want.effort)
 		}
@@ -68,7 +72,7 @@ func TestResumedRunKeepsItsEffort(t *testing.T) {
 	}
 	crash(t, func() { h.drive(t.Context(), id, r, quiet()) })
 
-	c, err := h.Open(id, "", "low")
+	c, err := h.Open(t.Context(), id, "", "low")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,19 +120,63 @@ func TestOpenRefusesAnEffortTheModelLacks(t *testing.T) {
 	defer h.Close()
 
 	var effortErr *EffortError
-	if _, err := h.Open(ID{}, "gpt-a", "max"); !errors.As(err, &effortErr) {
+	if _, err := h.Open(t.Context(), ID{}, "gpt-a", "max"); !errors.As(err, &effortErr) {
 		t.Errorf("Open at an effort gpt-a lacks: err = %v, want an *EffortError", err)
 	}
-	if _, err := h.Open(ID{}, "gpt-gone", "high"); err == nil {
+	if _, err := h.Open(t.Context(), ID{}, "gpt-gone", "high"); err == nil {
 		t.Error("Open of a model with no listed efforts returned no error")
 	}
 	id := sendOn(t, h, ID{}, "gpt-a", "high", Input{Text: "Capital of France?"})
-	if _, err := h.Open(id, "gpt-b", ""); !errors.As(err, &effortErr) {
-		t.Errorf("Open of gpt-b with the inherited high: err = %v, want an *EffortError", err)
+	if _, err := h.Open(t.Context(), id, "gpt-b", "high"); !errors.As(err, &effortErr) {
+		t.Errorf("Open of gpt-b at high: err = %v, want an *EffortError", err)
 	}
-	c, err := h.Open(id, "", "")
+	c, err := h.Open(t.Context(), id, "", "")
 	if err != nil {
 		t.Fatalf("Open after refused ones: %v", err)
 	}
 	closeConv(t, c)
+}
+
+// Opening a conversation at the model and effort its last run asked checks
+// nothing, so its unfinished run can go on without the model list.
+func TestOpenAsBeforeNeedsNoModelList(t *testing.T) {
+	var listErr error
+	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris.")}}}}
+	h, err := Open(t.TempDir(), m, Config{Efforts: func(ctx context.Context, slug string) ([]model.Effort, error) {
+		return []model.Effort{"high"}, listErr
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	id := sendOn(t, h, ID{}, "gpt-a", "high", Input{Text: "Capital of France?"})
+
+	listErr = errors.New("signed out")
+	for _, open := range []struct {
+		slug   string
+		effort model.Effort
+	}{{"", ""}, {"gpt-a", "high"}} {
+		c, err := h.Open(t.Context(), id, open.slug, open.effort)
+		if err != nil {
+			t.Fatalf("Open(%q, %q) without the model list: %v", open.slug, open.effort, err)
+		}
+		closeConv(t, c)
+	}
+}
+
+func TestOpenStopsCheckingTheEffortWhenCancelled(t *testing.T) {
+	h, err := Open(t.TempDir(), &fakeModel{}, Config{Efforts: func(ctx context.Context, slug string) ([]model.Effort, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := h.Open(ctx, ID{}, "gpt-a", "high"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Open with a list that never comes: err = %v, want the context's", err)
+	}
 }

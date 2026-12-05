@@ -177,7 +177,7 @@ func takeRun(t *testing.T, c *Conv, on func(Event)) []Event {
 
 func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
 	t.Helper()
-	c, err := h.Open(id, slug, "")
+	c, err := h.Open(t.Context(), id, slug, "")
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -190,7 +190,7 @@ func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
 
 func resume(t *testing.T, h *Harness, id ID) []Event {
 	t.Helper()
-	c, err := h.Open(id, "", "")
+	c, err := h.Open(t.Context(), id, "", "")
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

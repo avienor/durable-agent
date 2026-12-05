@@ -28,7 +28,7 @@ func gate(release <-chan struct{}) tool.Tool {
 
 func openConv(t *testing.T, h *Harness, text string) *Conv {
 	t.Helper()
-	c, err := h.Open(ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestSteerStartsRunWithOpenedModel(t *testing.T) {
 	useClock(h)
 	id := crashRun(t, h, "Capital of France?")
 
-	c, err := h.Open(id, "gpt-b", "")
+	c, err := h.Open(t.Context(), id, "gpt-b", "")
 	if err != nil {
 		t.Fatal(err)
 	}

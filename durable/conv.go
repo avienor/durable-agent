@@ -66,21 +66,30 @@ type Conv struct {
 
 // Open opens conversation id for a frontend, or a new conversation for the
 // zero ID, which is stored with its first input. The runs Send starts ask
-// the model slug at effort. An empty slug or effort is the one the
-// conversation's last run asked, and a new conversation with no effort
-// leaves it to the server. Open fails with an *EffortError when
-// Config.Efforts does not list the effort for the model. Open takes the
-// conversation's lock, which Close releases, so it fails with ErrBusy while
-// another process has the conversation open.
+// the model slug at effort. An empty slug is the model the conversation's
+// last run asked. An empty effort is that run's effort while the model
+// stays the same, and otherwise leaves the choice to the server, as in a
+// new conversation. Open takes the conversation's lock, which Close
+// releases, so it fails with ErrBusy while another process has the
+// conversation open.
+//
+// When the model or effort differs from the last run's, Open checks the
+// effort against Config.Efforts and fails with an *EffortError for one the
+// model does not list. ctx bounds only that check.
 //
 // A run that a crash or a Close left unfinished goes on at once, at the
 // model and effort it started with. Its cut-off attempt counts as failed,
 // and a cut-off tool call runs again only if its tool is replay-safe.
-func (h *Harness) Open(id ID, slug string, effort model.Effort) (*Conv, error) {
+func (h *Harness) Open(ctx context.Context, id ID, slug string, effort model.Effort) (*Conv, error) {
+	ch := choice{model: slug, effort: effort}
 	fresh := id == (ID{})
 	if fresh {
 		if slug == "" {
 			return nil, errors.New("a new conversation needs a model")
+		}
+		// Before the lock, whose file stays after a refusal.
+		if err := h.checkEffort(ctx, ch); err != nil {
+			return nil, err
 		}
 		id = newID()
 	} else if err := exists(h.db, id); err != nil {
@@ -90,14 +99,17 @@ func (h *Harness) Open(id ID, slug string, effort model.Effort) (*Conv, error) {
 	if err != nil {
 		return nil, err
 	}
-	ch := choice{model: slug, effort: effort}
-	if !fresh && (slug == "" || effort == "") {
+	if !fresh {
 		var last choice
-		last, err = h.lastChoice(id)
-		ch = choice{model: cmp.Or(slug, last.model), effort: cmp.Or(effort, last.effort)}
-	}
-	if err == nil {
-		err = h.checkEffort(ch)
+		if last, err = h.lastChoice(id); err == nil {
+			ch.model = cmp.Or(slug, last.model)
+			if effort == "" && ch.model == last.model {
+				ch.effort = last.effort
+			}
+			if ch != last {
+				err = h.checkEffort(ctx, ch)
+			}
+		}
 	}
 	var r run
 	var resumed bool
@@ -112,23 +124,21 @@ func (h *Harness) Open(id ID, slug string, effort model.Effort) (*Conv, error) {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithCancelCause(context.Background())
+	cctx, cancel := context.WithCancelCause(context.Background())
 	c := &Conv{
 		h: h, id: id, choice: ch, resumed: resumed, unlock: unlock,
 		events: make(chan Event), wake: make(chan struct{}, 1),
-		ctx: ctx, cancel: cancel, done: make(chan struct{}),
+		ctx: cctx, cancel: cancel, done: make(chan struct{}),
 	}
 	go c.loop(r)
 	return c, nil
 }
 
-// Open has no context to pass, and the model list it asks for is one the
-// model client keeps.
-func (h *Harness) checkEffort(ch choice) error {
+func (h *Harness) checkEffort(ctx context.Context, ch choice) error {
 	if ch.effort == "" || h.cfg.Efforts == nil {
 		return nil
 	}
-	takes, err := h.cfg.Efforts(context.Background(), ch.model)
+	takes, err := h.cfg.Efforts(ctx, ch.model)
 	if err != nil {
 		return err
 	}

@@ -68,7 +68,7 @@ func TestCompactReplacesOlderTurnsWithASummary(t *testing.T) {
 	id, _ := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 	ask(t, h, id, "", "Capital of Italy?")
 
-	c, err := h.Open(id, "", "")
+	c, err := h.Open(t.Context(), id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestAbortedCompactLeavesTheHistory(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Berlin.")}},
 	}}
 	h, id := twoTurns(t, m)
-	c, err := h.Open(id, "", "")
+	c, err := h.Open(t.Context(), id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestASmallWindowStillSendsTheConversationToSummarize(t *testing.T) {
 func TestAbortAfterAFullAnswerSkipsItsSummary(t *testing.T) {
 	m := &fakeModel{}
 	h := openWith(t, m, Config{ContextWindow: window(100_000)})
-	c, err := h.Open(ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,7 +40,7 @@ func cutOff(t *testing.T, replies ...error) (*durable.Harness, *durable.Conv) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := h.Open(durable.ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), durable.ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func cutOff(t *testing.T, replies ...error) (*durable.Harness, *durable.Conv) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { h.Close() })
-	c, err = h.Open(id, "", "")
+	c, err = h.Open(t.Context(), id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

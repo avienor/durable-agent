@@ -267,7 +267,7 @@ func TestAbortDuringCall(t *testing.T) {
 		return now()
 	}
 
-	c, err := h.Open(ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 	write := fakeTool("write", tool.Unsafe, func(context.Context, string, io.Writer) error { ran = true; return nil })
 	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "write", "{}")}}}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{write}})
-	c, err := h.Open(ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 func TestAbortWithNoRun(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris")}}}}
 	h := open(t, m)
-	c, err := h.Open(ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +521,7 @@ func TestAbortWhileFrontendLags(t *testing.T) {
 	})
 	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "ready", "{}")}}}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{ready}})
-	c, err := h.Open(ID{}, "gpt-a", "")
+	c, err := h.Open(t.Context(), ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -66,7 +66,7 @@ func run(args []string) error {
 	case "models":
 		return models(ctx)
 	case "chat":
-		return chat(rest)
+		return chat(ctx, rest)
 	case "ask":
 		return ask(ctx, rest)
 	case "show":
@@ -149,7 +149,7 @@ func ask(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, slugFor, model.Effort(*effort))
+	c, err := h.Open(ctx, id, slugFor, model.Effort(*effort))
 	if err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func askIn(ctx context.Context, h *durable.Harness, c *durable.Conv, question st
 	return follow(ctx, c, &p)
 }
 
-func chat(args []string) (err error) {
+func chat(ctx context.Context, args []string) (err error) {
 	flags := flag.NewFlagSet("chat", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	slug := flags.String("model", "", "the model to ask; durable-agent models lists them. Default: the conversation's last, or "+defaultModel)
@@ -194,7 +194,7 @@ func chat(args []string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, slugFor, model.Effort(*effort))
+	c, err := h.Open(ctx, id, slugFor, model.Effort(*effort))
 	if err != nil {
 		return err
 	}
@@ -332,7 +332,7 @@ func resume(ctx context.Context, arg string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, "", "")
+	c, err := h.Open(ctx, id, "", "")
 	if err != nil {
 		return err
 	}
