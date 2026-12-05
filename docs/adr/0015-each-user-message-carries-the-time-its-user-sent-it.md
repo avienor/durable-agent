@@ -8,11 +8,10 @@ A message sent while the machine slept is from yesterday, so its time does not t
 
 ## Considered Options
 
-- **The current time with the last message only.** oh-my-pi puts the date and the working directory in a reminder with the user's message. That tells the model the date, but not when each earlier message was sent. durable-agent sends this too, but in addition to each message's time.
+- **The current time with the last message only.** It tells the model the date, but not when each earlier message was sent. durable-agent sends the current time as well as each message's time.
 - **The date in the instructions.** The start of every request would change each day, and the model would still not know the time of day.
 
 ## Consequences
 
-- Inputs stored before schema version 6 get the start of their run's first attempt. That is exact for an input that started its run, and at most a run's length off for one that waited on a run.
-- A durable-agent from before schema version 6 that is still running would store inputs without a time, which the database would keep as 1970. So durable-agent refuses to upgrade the database while any conversation's lock is held, and says to stop the running process, such as `durable-agent chat`, first. An older process that opened the database but no conversation can still take a lock after the upgrade. This was accepted because the CLI, the only host before version 6, opened its conversation when it started.
+- durable-agent upgrades the database only while no conversation's lock is held. A durable-agent from before schema version 6 that is still running would store inputs without a time, which the database would keep as 1970.
 - A time is written in the time zone the process read when it started. After the user moves the machine to another time zone, a restarted durable-agent writes every earlier time again in the new one, and the prompt cache misses once.

@@ -4,7 +4,7 @@ A frontend can give an input a key. A conversation stores an input with a given 
 
 A frontend that gets messages from another program needs this. That program sends a message again when it did not learn that durable-agent stored it, for example because durable-agent crashed or the connection dropped before durable-agent confirmed it. The frontend sends it with the same key, `Send` finds the stored input, and the frontend can confirm it. Without the key, the user's message would reach the model twice.
 
-pi durable does the same. Its `submit` takes an optional `requestId`, "deduplicates within one conversation before any write", and returns the existing submission for a repeated one. durable-agent copies the scope and the answer. The key is a field of `Input`, the value `Send` takes, so a frontend that needs no key leaves it empty.
+The key is a field of `Input`, the value `Send` takes, so a frontend that needs no key leaves it empty.
 
 This covers messages that reach durable-agent. An answer that is stored but never reaches the user is a separate decision.
 

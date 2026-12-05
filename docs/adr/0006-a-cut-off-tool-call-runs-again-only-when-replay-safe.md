@@ -2,7 +2,7 @@
 
 durable-agent commits a tool call's intent before the tool runs: the arguments, and whether the tool declared itself replay-safe. When a crash cuts the call off, `durable-agent resume` cannot know how far the tool got. A `bash` command may have half run, and it may even still be running, because a killed durable-agent cannot kill the command's children. So the call runs again only when the tool was replay-safe when the call started and still is in the code that resumes it. Otherwise the model gets an error result that says the call was interrupted and may have had part of its effect, together with the output stored before the crash. A tool that declares nothing is not replay-safe. Of the built-in tools only `read` is: running it twice leaves the same state as running it once.
 
-pi durable does the same, including the two declarations: newer code can forbid a replay that older code allowed, but it cannot allow one that older code forbade. A call that crashes durable-agent 5 times is not run again, as a turn gets at most 5 attempts ([ADR-0005](0005-a-crash-is-retried-ctrl-c-is-not.md)).
+Newer code can forbid a replay that older code allowed, but it cannot allow one that older code forbade. A call that crashes durable-agent 5 times is not run again, as a turn gets at most 5 attempts ([ADR-0005](0005-a-crash-is-retried-ctrl-c-is-not.md)).
 
 Ctrl-C during a call is not a crash. durable-agent commits an abort mark on the run before it stops any call. Then each call that has not finished gets an `aborted` result, and the run ends. Without the mark, a crash between the Ctrl-C and the run's end would leave the same rows as a crash in the tool, and `durable-agent resume` would carry on with a run the user stopped.
 

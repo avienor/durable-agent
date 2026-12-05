@@ -1,8 +1,8 @@
 # A run compacts after an answer that nears the context window
 
-A run compacts on its own when the tokens of a turn, input and output, pass a limit below the model's context window. The limit leaves free 15% of the window, or 16384 tokens when that is more, as oh-my-pi does. With a 500000-token window, a run compacts after a turn that took more than 425000. The window comes from `Config.ContextWindow`. The CLI passes the ChatGPT client's, which reads `context_window` from the model list and assumes 272000 for a model that names none.
+A run compacts on its own when the tokens of a turn, input and output, pass a limit below the model's context window. The limit leaves free 15% of the window, or 16384 tokens when that is more. With a 500000-token window, a run compacts after a turn that took more than 425000. The window comes from `Config.ContextWindow`. The CLI passes the ChatGPT client's, which reads `context_window` from the model list and assumes 272000 for a model that names none.
 
-The check runs after an answer and between tool rounds. An answer that passes the limit does not end its run. A summary follows it, and the run ends once the summary is stored. oh-my-pi checks at the same points. Its threshold runs after the agent's turn ends and inside a long tool loop. A summary's own tokens never start another compaction, since they say nothing of the history after it.
+The check runs after an answer and between tool rounds. An answer that passes the limit does not end its run. A summary follows it, and the run ends once the summary is stored. A summary's own tokens never start another compaction, since they say nothing of the history after it.
 
 ## Considered Options
 

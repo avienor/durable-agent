@@ -2,8 +2,6 @@
 
 The instructions tell the model who durable-agent is. The host passes them in `durable.Config.Instructions`, and the harness sends them as the `instructions` field of every request. A conversation does not store them, so a host that changes them changes every conversation from its next turn on. The CLI builds them into the `durable-agent` binary from a Markdown file.
 
-Codex stores the base instructions with each thread, and pi durable stores them in each conversation's agent document. A stored copy needs an update step for each conversation before a fix to the text reaches it. durable-agent keeps one copy, in the host's `Config`, so a fix reaches every conversation, old ones too.
-
 ## Considered Options
 
 - **A file the user writes in durable-agent's directory.** The user could change the instructions without a build, but durable-agent would need a rule for a missing file. The harness takes the text from its host either way, so this stays easy to add.
