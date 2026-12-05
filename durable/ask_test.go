@@ -59,7 +59,7 @@ func TestSendContinuesConversation(t *testing.T) {
 func TestSendCommitsBeforeShowing(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Pa"), text(0, "ris")}}}}
 	h := open(t, m)
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,11 +90,11 @@ func TestOpenUnknownConversation(t *testing.T) {
 	h := open(t, &fakeModel{})
 	id := newID()
 
-	_, err := h.Open(id, "gpt-a")
+	_, err := h.Open(id, "gpt-a", "")
 	if !errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), id.String()) {
 		t.Errorf("err = %v, want ErrNotFound naming %s", err, id)
 	}
-	if _, err := h.Open(ID{}, ""); err == nil {
+	if _, err := h.Open(ID{}, "", ""); err == nil {
 		t.Error("Open of a new conversation without a model succeeded")
 	}
 }
@@ -191,7 +191,7 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 	}}
 	h := open(t, m)
 	clock := useClock(h)
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestCloseLeavesRunUnfinished(t *testing.T) {
 
 func TestCloseWaitsForSend(t *testing.T) {
 	h := open(t, &fakeModel{})
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestSendWithKeyStoresOnce(t *testing.T) {
 	h := open(t, m)
 	in := Input{Text: "Capital of France?", Key: "tg:1:7"}
 
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestSendWithKeyStoresOnce(t *testing.T) {
 	takeRun(t, c, nil)
 	closeConv(t, c)
 
-	c, err = h.Open(c.ID(), "")
+	c, err = h.Open(c.ID(), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestReadGivesKeysAndOrdinals(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Berlin")}},
 	}}
 	h := open(t, m)
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +404,7 @@ func TestTextGivesItsPlaceInRead(t *testing.T) {
 	}}
 	h := open(t, m)
 	id, _ := ask(t, h, ID{}, "gpt-a", "Hello")
-	c, err := h.Open(id, "")
+	c, err := h.Open(id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestInputCarriesWhenItWasSent(t *testing.T) {
 	clk := useClock(h)
 	written := clk.t.Add(-3 * time.Hour)
 
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}

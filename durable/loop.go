@@ -192,7 +192,7 @@ func (h *Harness) drive(ctx context.Context, id ID, r run, f *frontend) (Event, 
 				return nil, errClosed
 			}
 			at, _ := h.retryAt(st.nth, msg, err)
-			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.model, lookup())
+			ended, settled, serr := h.endAttempt(r, st.n, msg, err, at, f.choice, lookup())
 			if serr != nil {
 				return nil, errors.Join(err, serr)
 			}
@@ -310,7 +310,7 @@ func (h *Harness) attempt(ctx context.Context, id ID, r run, st sendAttempt, emi
 		if err != nil {
 			return broken, err
 		}
-		req = model.Request{Model: r.model, Instructions: h.cfg.Instructions, Messages: history, Tools: h.specs, Now: h.now()}
+		req = model.Request{Model: r.model, Effort: r.effort, Instructions: h.cfg.Instructions, Messages: history, Tools: h.specs, Now: h.now()}
 		started = AttemptStarted{Turn: st.turn, Attempt: st.nth}
 	}
 	if err := emit(started); err != nil {

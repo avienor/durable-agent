@@ -12,10 +12,16 @@ import (
 	"github.com/avienor/durable-agent/tool"
 )
 
+// choice is the model a run asks and the effort it asks at.
+type choice struct {
+	model  string
+	effort model.Effort
+}
+
 type run struct {
 	id      int64
 	ordinal int
-	model   string
+	choice
 }
 
 type inputState string
@@ -76,7 +82,7 @@ func exists(q querier, id ID) error {
 	return err
 }
 
-func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
+func (h *Harness) accept(id ID, in Input, ch choice) (run, InputID, error) {
 	tx, err := h.db.Begin()
 	if err != nil {
 		return run{}, InputID{}, err
@@ -114,7 +120,7 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 		if err := h.adoptDir(tx, id); err != nil {
 			return run{}, InputID{}, err
 		}
-		if r, err = h.startRun(tx, id, slug); err != nil {
+		if r, err = h.startRun(tx, id, ch); err != nil {
 			return run{}, InputID{}, err
 		}
 		state = inputJoined
@@ -134,23 +140,23 @@ func (h *Harness) accept(id ID, in Input, slug string) (run, InputID, error) {
 }
 
 func keyed(q querier, id ID, key string) (r run, in InputID, found bool, err error) {
-	err = q.QueryRow(`SELECT runs.id, runs.ordinal, runs.model, inputs.id FROM inputs JOIN runs ON runs.id = inputs.run_id
+	err = q.QueryRow(`SELECT runs.id, runs.ordinal, runs.model, runs.effort, inputs.id FROM inputs JOIN runs ON runs.id = inputs.run_id
 		WHERE runs.conversation_id = ? AND inputs.key = ?`, id.s, key).
-		Scan(&r.id, &r.ordinal, &r.model, &in.n)
+		Scan(&r.id, &r.ordinal, &r.model, &r.effort, &in.n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run{}, InputID{}, false, nil
 	}
 	return r, in, err == nil, err
 }
 
-func (h *Harness) startRun(tx *sql.Tx, id ID, slug string) (run, error) {
-	r := run{model: slug}
+func (h *Harness) startRun(tx *sql.Tx, id ID, ch choice) (run, error) {
+	r := run{choice: ch}
 	err := tx.QueryRow(`SELECT COALESCE(MAX(ordinal), 0) + 1 FROM runs WHERE conversation_id = ?`, id.s).Scan(&r.ordinal)
 	if err != nil {
 		return run{}, err
 	}
-	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, model) VALUES (?, ?, ?) RETURNING id`,
-		id.s, r.ordinal, r.model).Scan(&r.id)
+	err = tx.QueryRow(`INSERT INTO runs (conversation_id, ordinal, model, effort) VALUES (?, ?, ?, ?) RETURNING id`,
+		id.s, r.ordinal, r.model, r.effort).Scan(&r.id)
 	if err != nil {
 		return run{}, err
 	}
@@ -173,7 +179,7 @@ func waitingInputs(tx *sql.Tx, r run) ([]input, error) {
 	return list, err
 }
 
-func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([]input, error) {
+func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next choice) ([]input, error) {
 	waiting, err := waitingInputs(tx, r)
 	if err != nil || len(waiting) == 0 {
 		return nil, err
@@ -201,13 +207,13 @@ func (h *Harness) settleInputs(tx *sql.Tx, r run, answered bool, next string) ([
 	return waiting, openAttempt(tx, successor, 1, h.now(), 0)
 }
 
-func (h *Harness) lastModel(id ID) (string, error) {
-	var slug string
-	err := h.db.QueryRow(`SELECT model FROM runs WHERE conversation_id = ? ORDER BY ordinal DESC LIMIT 1`, id.s).Scan(&slug)
+func (h *Harness) lastChoice(id ID) (choice, error) {
+	var ch choice
+	err := h.db.QueryRow(`SELECT model, effort FROM runs WHERE conversation_id = ? ORDER BY ordinal DESC LIMIT 1`, id.s).Scan(&ch.model, &ch.effort)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("conversation %s has no run to take a model from", id)
+		return choice{}, fmt.Errorf("conversation %s has no run to take a model from", id)
 	}
-	return slug, err
+	return ch, err
 }
 
 func (h *Harness) adoptDir(q querier, id ID) error {
@@ -232,8 +238,8 @@ func (h *Harness) openRun(id ID) (run, bool, error) {
 }
 
 func openRun(q querier, id ID) (r run, found bool, err error) {
-	err = q.QueryRow(`SELECT id, ordinal, model FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).
-		Scan(&r.id, &r.ordinal, &r.model)
+	err = q.QueryRow(`SELECT id, ordinal, model, effort FROM runs WHERE conversation_id = ? AND ended_ms IS NULL`, id.s).
+		Scan(&r.id, &r.ordinal, &r.model, &r.effort)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run{}, false, nil
 	}
@@ -281,7 +287,7 @@ func (h *Harness) startTurn(r run, n, window int) ([]input, error) {
 }
 
 // every call in history needs a result.
-func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time, next string, window int) (ended bool, settled []input, err error) {
+func (h *Harness) endAttempt(r run, n int, msg model.Message, failure error, retryAt time.Time, next choice, window int) (ended bool, settled []input, err error) {
 	now := h.now().UnixMilli()
 	var why, kind sql.NullString
 	if failure != nil {
@@ -407,7 +413,7 @@ func afterAttempt(tx *sql.Tx, r run, n int, msg model.Message, failure error, wi
 	case overflow && s.aborting:
 		return false, nil, nil
 	case overflow:
-		sent := tokens(in.request(r.model).Messages[0].(model.Message).Text())
+		sent := tokens(in.request(r.choice).Messages[0].(model.Message).Text())
 		if sent/2 < minBudget(window) {
 			return true, nil, nil
 		}
@@ -449,7 +455,7 @@ func (h *Harness) endRun(r run, reason model.StopReason, failure string) ([]inpu
 			return nil, err
 		}
 	}
-	settled, err := h.settleInputs(tx, r, false, "")
+	settled, err := h.settleInputs(tx, r, false, choice{})
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +614,7 @@ func (h *Harness) finishAbort(r run) ([]model.ToolResultMessage, []input, error)
 	if _, err := tx.Exec(`UPDATE runs SET ended_ms = ?, stop_reason = 'aborted' WHERE id = ?`, now, r.id); err != nil {
 		return nil, nil, err
 	}
-	settled, err := h.settleInputs(tx, r, false, "")
+	settled, err := h.settleInputs(tx, r, false, choice{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -632,7 +638,7 @@ func (h *Harness) recover(r run, f *frontend) (Event, error) {
 		_, nth := s.position(i)
 		msg := model.Message{Role: model.RoleAssistant, Model: r.model, StopReason: model.StopError}
 		at, retry := h.retryAt(nth, msg, errInterrupted)
-		_, settled, err := h.endAttempt(r, last.n, msg, errInterrupted, at, "", 0)
+		_, settled, err := h.endAttempt(r, last.n, msg, errInterrupted, at, choice{}, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -805,13 +811,13 @@ func runs(q querier, id ID, w Window, through int) ([]storedRun, error) {
 	err := each(q, func(rows *sql.Rows) error {
 		var s storedRun
 		var reason, failure sql.NullString
-		if err := rows.Scan(&s.id, &s.ordinal, &s.model, &reason, &failure); err != nil {
+		if err := rows.Scan(&s.id, &s.ordinal, &s.model, &s.effort, &reason, &failure); err != nil {
 			return err
 		}
 		s.reason, s.failure = model.StopReason(reason.String), failure.String
 		list = append(list, s)
 		return nil
-	}, `SELECT * FROM (SELECT r.id, r.ordinal, r.model, r.stop_reason, c.failure
+	}, `SELECT * FROM (SELECT r.id, r.ordinal, r.model, r.effort, r.stop_reason, c.failure
 		FROM runs r JOIN run_control c ON c.run_id = r.id
 		WHERE r.conversation_id = ? AND r.ordinal >= ? AND r.ordinal <= ? ORDER BY r.ordinal DESC LIMIT ?)
 		ORDER BY ordinal`, id.s, w.From, through, last)
@@ -1152,8 +1158,8 @@ type summarized struct {
 	partial bool
 }
 
-func (s summarized) request(slug string) model.Request {
-	return summaryRequest(slug, s.carried, s.msgs, s.plan.focus, s.plan.budget)
+func (s summarized) request(ch choice) model.Request {
+	return summaryRequest(ch, s.carried, s.msgs, s.plan.focus, s.plan.budget)
 }
 
 // summaryInput returns what the compaction that attempt c of r opened
@@ -1187,7 +1193,7 @@ func (h *Harness) summaryFor(id ID, r run, c int) (model.Request, CompactionReas
 	if err != nil {
 		return model.Request{}, "", err
 	}
-	return s.request(r.model), s.plan.reason, nil
+	return s.request(r.choice), s.plan.reason, nil
 }
 
 func message(q querier, run int64, a attemptState, slug string, reason model.StopReason) (model.Message, error) {
@@ -1288,7 +1294,7 @@ func (h *Harness) Read(id ID, w Window) (Conversation, error) {
 		if err != nil {
 			return Conversation{}, err
 		}
-		out := Run{Ordinal: sr.ordinal, Model: sr.model, StopReason: sr.reason, Failure: sr.failure}
+		out := Run{Ordinal: sr.ordinal, Model: sr.model, Effort: sr.effort, StopReason: sr.reason, Failure: sr.failure}
 		for _, in := range ins {
 			switch in.state {
 			case inputWaiting:

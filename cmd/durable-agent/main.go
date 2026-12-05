@@ -146,7 +146,7 @@ func ask(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, slugFor)
+	c, err := h.Open(id, slugFor, "")
 	if err != nil {
 		return err
 	}
@@ -190,7 +190,7 @@ func chat(args []string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, slugFor)
+	c, err := h.Open(id, slugFor, "")
 	if err != nil {
 		return err
 	}
@@ -328,7 +328,7 @@ func resume(ctx context.Context, arg string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, "")
+	c, err := h.Open(id, "", "")
 	if err != nil {
 		return err
 	}

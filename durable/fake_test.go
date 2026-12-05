@@ -177,7 +177,7 @@ func takeRun(t *testing.T, c *Conv, on func(Event)) []Event {
 
 func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
 	t.Helper()
-	c, err := h.Open(id, slug)
+	c, err := h.Open(id, slug, "")
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -190,7 +190,7 @@ func ask(t *testing.T, h *Harness, id ID, slug, text string) (ID, []Event) {
 
 func resume(t *testing.T, h *Harness, id ID) []Event {
 	t.Helper()
-	c, err := h.Open(id, "")
+	c, err := h.Open(id, "", "")
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -218,7 +218,7 @@ func end(evs []Event) Event {
 func crashRun(t *testing.T, h *Harness, text string) ID {
 	t.Helper()
 	id := newID()
-	r, _, err := h.accept(id, Input{Text: text}, "gpt-a")
+	r, _, err := h.accept(id, Input{Text: text}, choice{model: "gpt-a"})
 	if err != nil {
 		t.Fatal(err)
 	}

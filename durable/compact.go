@@ -130,7 +130,7 @@ func estimate(h model.HistoryMessage) int {
 // summary down to what history leaves or half the budget, whichever is
 // more, and history down to the rest. That happens only to a turn too big
 // for one request, or to a carried summary that fills most of it.
-func summaryRequest(slug, carried string, history []model.HistoryMessage, focus string, budget int) model.Request {
+func summaryRequest(ch choice, carried string, history []model.HistoryMessage, focus string, budget int) model.Request {
 	var prior string
 	if carried != "" {
 		prior = serialize([]model.HistoryMessage{summaryMessage(carried)})
@@ -154,7 +154,7 @@ func summaryRequest(slug, carried string, history []model.HistoryMessage, focus 
 		b.WriteString("\n\nAdditional focus: ")
 		b.WriteString(focus)
 	}
-	return model.Request{Model: slug, Instructions: summaryInstructions, Messages: []model.HistoryMessage{model.UserText(b.String())}}
+	return model.Request{Model: ch.model, Effort: ch.effort, Instructions: summaryInstructions, Messages: []model.HistoryMessage{model.UserText(b.String())}}
 }
 
 func serialize(history []model.HistoryMessage) string {

@@ -8,7 +8,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 8
+const schemaVersion = 9
 
 const schemaV1 = `
 CREATE TABLE conversations (
@@ -178,6 +178,11 @@ CREATE TABLE compactions (
 ) STRICT;
 `
 
+// An empty effort leaves the choice to the server, as model.Effort does.
+const schemaV9 = `
+ALTER TABLE runs ADD COLUMN effort TEXT NOT NULL DEFAULT '';
+`
+
 func openDB(path string, busy func() error) (*sql.DB, error) {
 	// SQLite leaves foreign keys off unless asked. _txlock=immediate takes the
 	// write lock at BEGIN, so a second writer waits there (up to busy_timeout)
@@ -247,7 +252,7 @@ func ensureSchema(db *sql.DB, path string, busy func() error) error {
 	return tx.Commit()
 }
 
-var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5, upgradeToV6, upgradeToV7, upgradeToV8}
+var upgrades = []func(*sql.Tx) error{upgradeToV2, upgradeToV3, upgradeToV4, upgradeToV5, upgradeToV6, upgradeToV7, upgradeToV8, upgradeToV9}
 
 func upgrade(tx *sql.Tx, from int) error {
 	for v := from; v < schemaVersion; v++ {
@@ -309,5 +314,10 @@ func upgradeToV7(tx *sql.Tx) error {
 
 func upgradeToV8(tx *sql.Tx) error {
 	_, err := tx.Exec(schemaV8)
+	return err
+}
+
+func upgradeToV9(tx *sql.Tx) error {
+	_, err := tx.Exec(schemaV9)
 	return err
 }

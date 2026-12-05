@@ -267,7 +267,7 @@ func TestAbortDuringCall(t *testing.T) {
 		return now()
 	}
 
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +323,7 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 	write := fakeTool("write", tool.Unsafe, func(context.Context, string, io.Writer) error { ran = true; return nil })
 	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "write", "{}")}}}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{write}})
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func TestAbortBeforeCallStarts(t *testing.T) {
 func TestAbortWithNoRun(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Paris")}}}}
 	h := open(t, m)
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,12 +408,12 @@ func TestResumeDecidesAgainOnACallAnEarlierResumeLeft(t *testing.T) {
 func cutOff(t *testing.T, h *Harness, name string, stored tool.Replay, runs int) (ID, run) {
 	t.Helper()
 	id := newID()
-	r, _, err := h.accept(id, Input{Text: "Go."}, "gpt-a")
+	r, _, err := h.accept(id, Input{Text: "Go."}, choice{model: "gpt-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{callTo("c1", name, "{}")}}
-	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a", 0); err != nil {
+	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, choice{model: "gpt-a"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	for n := 1; n <= runs; n++ {
@@ -521,7 +521,7 @@ func TestAbortWhileFrontendLags(t *testing.T) {
 	})
 	m := &fakeModel{replies: []fakeReply{{calls: []model.ToolCall{callTo("c1", "ready", "{}")}}}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{ready}})
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}

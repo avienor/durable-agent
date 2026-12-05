@@ -41,7 +41,7 @@ func TestSummaryRequestShortensToolResults(t *testing.T) {
 		}},
 		model.ToolResultMessage{CallID: "c1", Name: "read", Text: long},
 	}
-	req := summaryRequest("gpt-a", "", history, "keep the file names", 0)
+	req := summaryRequest(choice{model: "gpt-a"}, "", history, "keep the file names", 0)
 
 	if req.Model != "gpt-a" || len(req.Tools) != 0 || len(req.Messages) != 1 {
 		t.Fatalf("request = %+v, want one message to gpt-a and no tools", req)
@@ -68,7 +68,7 @@ func TestCompactReplacesOlderTurnsWithASummary(t *testing.T) {
 	id, _ := ask(t, h, ID{}, "gpt-a", "Capital of France?")
 	ask(t, h, id, "", "Capital of Italy?")
 
-	c, err := h.Open(id, "")
+	c, err := h.Open(id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestCompactCutOffByACrashAsksForTheSameSummary(t *testing.T) {
 	}}
 	h, id := twoTurns(t, m)
 	useClock(h)
-	r, _, err := h.accept(id, Input{Compact: true}, "gpt-a")
+	r, _, err := h.accept(id, Input{Compact: true}, choice{model: "gpt-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestAbortedCompactLeavesTheHistory(t *testing.T) {
 		{deltas: []model.TextDelta{text(0, "Berlin.")}},
 	}}
 	h, id := twoTurns(t, m)
-	c, err := h.Open(id, "")
+	c, err := h.Open(id, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestASmallWindowStillSendsTheConversationToSummarize(t *testing.T) {
 func TestAbortAfterAFullAnswerSkipsItsSummary(t *testing.T) {
 	m := &fakeModel{}
 	h := openWith(t, m, Config{ContextWindow: window(100_000)})
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestAResumedAbortDoesNotLookUpTheWindow(t *testing.T) {
 		return 100_000, nil
 	}})
 	id := newID()
-	r, _, err := h.accept(id, Input{Text: "Capital of France?"}, "gpt-a")
+	r, _, err := h.accept(id, Input{Text: "Capital of France?"}, choice{model: "gpt-a"})
 	if err != nil {
 		t.Fatal(err)
 	}

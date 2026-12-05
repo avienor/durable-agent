@@ -61,6 +61,10 @@ type Config struct {
 	// compacts once a turn's tokens near it. Nil turns that off, and so does
 	// an error, for the run that got it.
 	ContextWindow func(ctx context.Context, model string) (int, error)
+
+	// Efforts returns the efforts a model takes, which Open checks a
+	// conversation's effort against. Nil checks none.
+	Efforts func(ctx context.Context, model string) ([]model.Effort, error)
 }
 
 type Harness struct {
@@ -144,6 +148,7 @@ type Window struct{ From, Last int }
 type Run struct {
 	Ordinal    int              // its place in the conversation, counting from 1
 	Model      string           // the slug asked
+	Effort     model.Effort     // empty when the server chose
 	StopReason model.StopReason // empty while the run is unfinished
 	Failure    string           // why it ended with error, when no attempt says
 	Turns      []Turn

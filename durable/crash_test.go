@@ -73,7 +73,7 @@ func steerAndHang(dir string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err == nil {
 		_, err = c.Send(Input{Text: "Run the tests."})
 	}
@@ -103,7 +103,7 @@ func askAndHang(dir string) {
 }
 
 func printEvents(h *Harness, text string) {
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err == nil {
 		_, err = c.Send(Input{Text: text})
 	}

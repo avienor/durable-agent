@@ -147,6 +147,19 @@ func TestOpenUpgrades(t *testing.T) {
 			`UPDATE inputs SET sent_ms = 2`,
 			schemaV7,
 			"PRAGMA user_version = 7")},
+		{name: "version 8", setup: append(slices.Clone(v1),
+			schemaV2,
+			`INSERT INTO run_control (run_id, max_turns) VALUES (7, 0)`,
+			schemaV3,
+			`INSERT INTO inputs (run_id, text, state) VALUES (7, 'Hi?', 'joined')`,
+			`ALTER TABLE runs DROP COLUMN question`,
+			schemaV4,
+			schemaV5,
+			schemaV6,
+			`UPDATE inputs SET sent_ms = 2`,
+			schemaV7,
+			schemaV8,
+			"PRAGMA user_version = 8")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,6 +204,9 @@ func TestOpenUpgrades(t *testing.T) {
 			if answer, ok := c.Runs[0].Answer(); !ok || answer.Text() != "Hello" {
 				t.Errorf("old answer = %q, %v; want %q", answer.Text(), ok, "Hello")
 			}
+			if got := c.Runs[0].Effort; got != "" {
+				t.Errorf("old run's effort = %q, want none", got)
+			}
 
 			ask(t, h, pid, "", "Again?")
 			want := []model.HistoryMessage{
@@ -200,6 +216,9 @@ func TestOpenUpgrades(t *testing.T) {
 			}
 			if got := withoutSent(m.requests[0].Messages); !reflect.DeepEqual(got, want) {
 				t.Errorf("follow-up sent %+v,\nwant %+v", got, want)
+			}
+			if got := m.requests[0].Effort; got != "" {
+				t.Errorf("follow-up asked at %q, want the server's choice", got)
 			}
 		})
 	}

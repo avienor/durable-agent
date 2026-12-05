@@ -28,7 +28,7 @@ func gate(release <-chan struct{}) tool.Tool {
 
 func openConv(t *testing.T, h *Harness, text string) *Conv {
 	t.Helper()
-	c, err := h.Open(ID{}, "gpt-a")
+	c, err := h.Open(ID{}, "gpt-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestSteerStartsRunWithOpenedModel(t *testing.T) {
 	useClock(h)
 	id := crashRun(t, h, "Capital of France?")
 
-	c, err := h.Open(id, "gpt-b")
+	c, err := h.Open(id, "gpt-b", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,20 +380,20 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := openWith(t, &fakeModel{}, Config{Tools: []tool.Tool{echo}})
 			id := newID()
-			r, _, err := h.accept(id, Input{Text: "Go."}, "gpt-a")
+			r, _, err := h.accept(id, Input{Text: "Go."}, choice{model: "gpt-a"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !answers {
 				msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}}
-				if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a", 0); err != nil {
+				if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, choice{model: "gpt-a"}, 0); err != nil {
 					t.Fatal(err)
 				}
 				if err := h.storeResult(r, 1, 0, tool.Result(call, tool.Output{}, nil)); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if _, _, err := h.accept(id, Input{Text: "Use pnpm."}, "gpt-a"); err != nil {
+			if _, _, err := h.accept(id, Input{Text: "Use pnpm."}, choice{model: "gpt-a"}); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.requestAbort(r); err != nil {
@@ -401,7 +401,7 @@ func TestAbortBetweenReadAndCommitDropsInputs(t *testing.T) {
 			}
 			if answers {
 				answer := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop}
-				if _, _, err := h.endAttempt(r, 1, answer, nil, time.Time{}, "gpt-a", 0); err != nil {
+				if _, _, err := h.endAttempt(r, 1, answer, nil, time.Time{}, choice{model: "gpt-a"}, 0); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -509,25 +509,25 @@ func TestSteerJustBeforeTurnStartsIsQueued(t *testing.T) {
 	m := &fakeModel{replies: []fakeReply{{deltas: []model.TextDelta{text(0, "Done.")}}}}
 	h := openWith(t, m, Config{Tools: []tool.Tool{echo}})
 	id := newID()
-	r, _, err := h.accept(id, Input{Text: "Go."}, "gpt-a")
+	r, _, err := h.accept(id, Input{Text: "Go."}, choice{model: "gpt-a"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	msg := model.Message{Role: model.RoleAssistant, Model: "gpt-a", StopReason: model.Stop, Content: []model.Part{call}}
-	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, "gpt-a", 0); err != nil {
+	if _, _, err := h.endAttempt(r, 1, msg, nil, time.Time{}, choice{model: "gpt-a"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.storeResult(r, 1, 0, tool.Result(call, tool.Output{}, nil)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := h.accept(id, Input{Text: "Use pnpm."}, "gpt-a"); err != nil {
+	if _, _, err := h.accept(id, Input{Text: "Use pnpm."}, choice{model: "gpt-a"}); err != nil {
 		t.Fatal(err)
 	}
 	var evs []Event
-	f := &frontend{model: "gpt-a", emit: func(ev Event) error {
+	f := &frontend{choice: choice{model: "gpt-a"}, emit: func(ev Event) error {
 		evs = append(evs, ev)
 		if ev == (InputQueued{Input: InputID{2}, Text: "Use pnpm."}) {
-			if _, _, err := h.accept(id, Input{Text: "Use yarn."}, "gpt-a"); err != nil {
+			if _, _, err := h.accept(id, Input{Text: "Use yarn."}, choice{model: "gpt-a"}); err != nil {
 				t.Fatal(err)
 			}
 		}

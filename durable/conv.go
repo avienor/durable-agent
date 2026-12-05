@@ -1,10 +1,16 @@
 package durable
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/avienor/durable-agent/model"
 )
 
 var (
@@ -12,14 +18,33 @@ var (
 	errAborted = errors.New("aborted by the user")
 )
 
+// EffortError is an effort that the model a conversation asks does not
+// take: one Open was given, or the one the last run asked at.
+type EffortError struct {
+	Model  string
+	Effort model.Effort
+	Takes  []model.Effort // empty for a model that does not reason
+}
+
+func (e *EffortError) Error() string {
+	if len(e.Takes) == 0 {
+		return fmt.Sprintf("model %s takes no reasoning effort, not %q", e.Model, e.Effort)
+	}
+	takes := make([]string, len(e.Takes))
+	for i, t := range e.Takes {
+		takes[i] = string(t)
+	}
+	return fmt.Sprintf("model %s does not take reasoning effort %q; it takes %s", e.Model, e.Effort, strings.Join(takes, ", "))
+}
+
 func closed(ctx context.Context) bool {
 	return errors.Is(context.Cause(ctx), errClosed)
 }
 
 type Conv struct {
-	h       *Harness
-	id      ID
-	model   string
+	h  *Harness
+	id ID
+	choice
 	resumed bool
 	unlock  func()
 
@@ -41,15 +66,19 @@ type Conv struct {
 
 // Open opens conversation id for a frontend, or a new conversation for the
 // zero ID, which is stored with its first input. The runs Send starts ask
-// the model slug, or for an empty slug the model the conversation's last
-// run asked. Open takes the conversation's lock, which Close releases, so it
-// fails with ErrBusy while another process has the conversation open.
+// the model slug at effort. An empty slug or effort is the one the
+// conversation's last run asked, and a new conversation with no effort
+// leaves it to the server. Open fails with an *EffortError when
+// Config.Efforts does not list the effort for the model. Open takes the
+// conversation's lock, which Close releases, so it fails with ErrBusy while
+// another process has the conversation open.
 //
-// A run that a crash or a Close left unfinished goes on at once. Its
-// cut-off attempt counts as failed, and a cut-off tool call runs again only
-// if its tool is replay-safe.
-func (h *Harness) Open(id ID, slug string) (*Conv, error) {
-	if id == (ID{}) {
+// A run that a crash or a Close left unfinished goes on at once, at the
+// model and effort it started with. Its cut-off attempt counts as failed,
+// and a cut-off tool call runs again only if its tool is replay-safe.
+func (h *Harness) Open(id ID, slug string, effort model.Effort) (*Conv, error) {
+	fresh := id == (ID{})
+	if fresh {
 		if slug == "" {
 			return nil, errors.New("a new conversation needs a model")
 		}
@@ -61,8 +90,14 @@ func (h *Harness) Open(id ID, slug string) (*Conv, error) {
 	if err != nil {
 		return nil, err
 	}
-	if slug == "" {
-		slug, err = h.lastModel(id)
+	ch := choice{model: slug, effort: effort}
+	if !fresh && (slug == "" || effort == "") {
+		var last choice
+		last, err = h.lastChoice(id)
+		ch = choice{model: cmp.Or(slug, last.model), effort: cmp.Or(effort, last.effort)}
+	}
+	if err == nil {
+		err = h.checkEffort(ch)
 	}
 	var r run
 	var resumed bool
@@ -79,12 +114,28 @@ func (h *Harness) Open(id ID, slug string) (*Conv, error) {
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	c := &Conv{
-		h: h, id: id, model: slug, resumed: resumed, unlock: unlock,
+		h: h, id: id, choice: ch, resumed: resumed, unlock: unlock,
 		events: make(chan Event), wake: make(chan struct{}, 1),
 		ctx: ctx, cancel: cancel, done: make(chan struct{}),
 	}
 	go c.loop(r)
 	return c, nil
+}
+
+// Open has no context to pass, and the model list it asks for is one the
+// model client keeps.
+func (h *Harness) checkEffort(ch choice) error {
+	if ch.effort == "" || h.cfg.Efforts == nil {
+		return nil
+	}
+	takes, err := h.cfg.Efforts(context.Background(), ch.model)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(takes, ch.effort) {
+		return &EffortError{Model: ch.model, Effort: ch.effort, Takes: takes}
+	}
+	return nil
 }
 
 // ID for a new conversation names nothing stored until the first Send.
@@ -134,7 +185,7 @@ func (c *Conv) Send(in Input) (InputID, error) {
 	if c.closing {
 		return InputID{}, errClosed
 	}
-	_, id, err := c.h.accept(c.id, in, c.model)
+	_, id, err := c.h.accept(c.id, in, c.choice)
 	if err != nil {
 		return InputID{}, err
 	}
@@ -231,7 +282,7 @@ func (c *Conv) goOn(r run, resumed bool) error {
 		c.mu.Unlock()
 	}()
 
-	f := &frontend{emit: c.emit, wake: c.wake, model: c.model}
+	f := &frontend{emit: c.emit, wake: c.wake, choice: c.choice}
 	var end Event
 	var err error
 	if resumed {
@@ -264,7 +315,7 @@ type frontend struct {
 	emit   func(Event) error
 	wake   <-chan struct{}
 	queued int64
-	model  string
+	choice // the next run's, for inputs that wait
 }
 
 func (h *Harness) reportQueued(r run, f *frontend) error {
