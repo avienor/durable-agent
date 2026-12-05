@@ -196,7 +196,7 @@ func TestSteerStartsRunWithOpenedModel(t *testing.T) {
 	useClock(h)
 	id := crashRun(t, h, "Capital of France?")
 
-	c, err := h.Open(t.Context(), id, "gpt-b", "")
+	c, err := h.Open(t.Context(), id, "gpt-b", "high")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,10 +209,17 @@ func TestSteerStartsRunWithOpenedModel(t *testing.T) {
 	takeRun(t, c, nil)
 	var got []string
 	for _, req := range m.requests {
-		got = append(got, req.Model)
+		got = append(got, req.Model+"@"+string(req.Effort))
 	}
-	if want := []string{"gpt-a", "gpt-a", "gpt-b"}; !reflect.DeepEqual(got, want) {
+	if want := []string{"gpt-a@", "gpt-a@", "gpt-b@high"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("models asked = %v, want %v", got, want)
+	}
+	conv, err := h.Read(id, Window{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := conv.Runs[1]; r.Model != "gpt-b" || r.Effort != "high" {
+		t.Errorf("the queued input's run stored %s at %q, want gpt-b at high", r.Model, r.Effort)
 	}
 }
 

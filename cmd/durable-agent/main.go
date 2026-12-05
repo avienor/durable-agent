@@ -25,7 +25,7 @@ import (
 
 const usage = "usage: durable-agent login | durable-agent logout | durable-agent models | durable-agent chat [-model slug] [-effort level] [-c id] | durable-agent ask [-model slug] [-effort level] [-c id] question | durable-agent show id | durable-agent resume id"
 
-const effortHelp = "the reasoning effort, one the model lists. Default: the conversation's last, or the model's own"
+const effortHelp = "the reasoning effort, one the model lists. Default: the conversation's last while the model stays the same, or the model's own"
 
 const defaultModel = "gpt-6.1-sol"
 
@@ -436,7 +436,7 @@ func show(arg string) error {
 		}
 		if r.StopReason == "" {
 			showCompactions(r, len(r.Turns))
-			fmt.Printf("assistant: unfinished; run durable-agent resume %s\n", id)
+			fmt.Printf("assistant (%s): unfinished; run durable-agent resume %s\n", asked(r.Model, r.Effort), id)
 			for _, in := range r.Waiting {
 				fmt.Printf("  waiting: %s\n", inputText(in))
 			}
@@ -496,7 +496,7 @@ func showCompactions(r durable.Run, before int) {
 			}
 		}
 		if summary, ok := cp.Summary(); ok {
-			fmt.Printf("summary:\n%s\n", indent(summary, "  "))
+			fmt.Printf("summary (%s):\n%s\n", asked(r.Model, r.Effort), indent(summary, "  "))
 		}
 	}
 }

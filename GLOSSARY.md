@@ -69,5 +69,5 @@ How many tokens a model reads in one request, counting the instructions, the his
 _Avoid_: context length, token limit, max tokens
 
 **Effort**:
-How hard a reasoning model thinks before it answers, one of the levels the model lists. Each run stores the effort it asks at, and the next run keeps it unless the user picks another. A run with no effort leaves the choice to the server.
+How hard a reasoning model thinks before it answers, one of the levels the model lists. Each run stores the effort it asks at, and the next run on the same model keeps it unless the user picks another. A run with no effort, or on another model with none picked, leaves the choice to the server.
 _Avoid_: reasoning level, thinking budget

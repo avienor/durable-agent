@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +116,65 @@ func TestAskSaysQuestionWasNotSent(t *testing.T) {
 	if want := []string{"first", "waits"}; !slices.Equal(got, want) {
 		t.Errorf("runs start with %q, want %q: the question must not be stored", got, want)
 	}
+}
+
+// A run that compacts or did not finish has no answer to name its effort.
+func TestShowNamesTheEffortOfEveryRun(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DURABLE_AGENT_HOME", dir)
+	h, err := durable.Open(dir, &scripted{replies: []error{nil, nil, nil}}, durable.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := h.Open(t.Context(), durable.ID{}, "gpt-a", "low")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"first", "second"} {
+		if err := askIn(t.Context(), h, c, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.Send(durable.Input{Compact: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := follow(t.Context(), c, new(printer)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Send(durable.Input{Text: "waits"}); err != nil { // no reply is left, so its run stays unfinished
+		t.Fatal(err)
+	}
+	c.Close()
+	h.Close()
+
+	out := stdout(t, func() error { return show(c.ID().String()) })
+	for _, want := range []string{
+		"assistant (gpt-a, low effort, stop): ok\n",
+		"summary (gpt-a, low effort):\n  ok\n",
+		"assistant (gpt-a, low effort): unfinished;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("show printed\n%s\nwant it to hold %q", out, want)
+		}
+	}
+}
+
+func stdout(t *testing.T, f func() error) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdout
+	os.Stdout = w
+	ferr := f()
+	os.Stdout = saved
+	w.Close()
+	out, err := io.ReadAll(r)
+	if err != nil || ferr != nil {
+		t.Fatalf("output %q, %v; run: %v", out, err, ferr)
+	}
+	return string(out)
 }
 
 func TestReadLinesReportsReadFailure(t *testing.T) {
