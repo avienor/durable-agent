@@ -86,8 +86,8 @@ type Client struct {
 	http        *http.Client
 	idle        time.Duration
 
-	mu      sync.Mutex
-	windows map[string]int // by slug, once the model list has arrived
+	mu     sync.Mutex
+	models map[string]listing // by slug, once the model list has arrived
 }
 
 // New returns a client that asks accessToken for a bearer token before each
@@ -105,6 +105,9 @@ type listing struct {
 	Slug          string `json:"slug"`
 	Visibility    string `json:"visibility"`
 	ContextWindow int    `json:"context_window"`
+	Levels        []struct {
+		Effort model.Effort `json:"effort"`
+	} `json:"supported_reasoning_levels"`
 }
 
 func (c *Client) list(ctx context.Context) ([]listing, error) {
@@ -141,25 +144,48 @@ func (c *Client) Models(ctx context.Context) ([]string, error) {
 }
 
 // ContextWindow returns how many tokens the model reads at once, from the
-// model list. The client asks for the list once and keeps it.
+// model list.
 func (c *Client) ContextWindow(ctx context.Context, slug string) (int, error) {
+	m, err := c.model(ctx, slug)
+	if err != nil {
+		return 0, err
+	}
+	return cmp.Or(m.ContextWindow, defaultContextWindow), nil
+}
+
+// Efforts returns the efforts the model accepts, in the model list's order.
+// A model that does not reason accepts none.
+func (c *Client) Efforts(ctx context.Context, slug string) ([]model.Effort, error) {
+	m, err := c.model(ctx, slug)
+	if err != nil {
+		return nil, err
+	}
+	efforts := make([]model.Effort, len(m.Levels))
+	for i, l := range m.Levels {
+		efforts[i] = l.Effort
+	}
+	return efforts, nil
+}
+
+// model asks for the model list once and keeps it.
+func (c *Client) model(ctx context.Context, slug string) (listing, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.windows == nil {
+	if c.models == nil {
 		list, err := c.list(ctx)
 		if err != nil {
-			return 0, err
+			return listing{}, err
 		}
-		c.windows = make(map[string]int, len(list))
+		c.models = make(map[string]listing, len(list))
 		for _, m := range list {
-			c.windows[m.Slug] = cmp.Or(m.ContextWindow, defaultContextWindow)
+			c.models[m.Slug] = m
 		}
 	}
-	w, ok := c.windows[slug]
+	m, ok := c.models[slug]
 	if !ok {
-		return 0, fmt.Errorf("the model list has no model %q", slug)
+		return listing{}, fmt.Errorf("the model list has no model %q", slug)
 	}
-	return w, nil
+	return m, nil
 }
 
 // Turn sends one request and streams the answer. onText gets each delta on

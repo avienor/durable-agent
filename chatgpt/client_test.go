@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -139,6 +140,26 @@ func TestTurnStreamsAnAnswer(t *testing.T) {
 	assertJSON(t, r.Body["input"], `[
 		{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Capital of France?"}]}
 	]`)
+}
+
+// An empty effort leaves the choice to the server.
+func TestTurnSendsTheEffort(t *testing.T) {
+	for _, tt := range []struct {
+		effort model.Effort
+		want   any
+	}{{"high", map[string]any{"effort": "high"}}, {"", nil}} {
+		c, f := newFake(t, stream(t, "completed.sse"))
+		req := ask("Capital of France?")
+		req.Effort = tt.effort
+
+		if _, err := c.Turn(t.Context(), req, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, sent := f.requests()[0].Body["reasoning"]
+		if tt.want == nil && sent || tt.want != nil && !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("effort %q: body[reasoning] = %v, want %v", tt.effort, got, tt.want)
+		}
+	}
 }
 
 // The tokens come from the usage the server reports with the response.
@@ -689,6 +710,33 @@ func TestContextWindow(t *testing.T) {
 	}
 	if _, err := c.ContextWindow(t.Context(), "gpt-gone"); err == nil {
 		t.Error("ContextWindow of a model the list lacks returned no error")
+	}
+	if n := len(f.requests()); n != 1 {
+		t.Errorf("sent %d requests for the model list, want 1", n)
+	}
+}
+
+func TestEfforts(t *testing.T) {
+	c, f := newFake(t, reply(http.StatusOK, `{"models": [
+		{"slug": "gpt-a", "visibility": "list", "supported_reasoning_levels": [
+			{"effort": "medium", "description": "Balanced"},
+			{"effort": "low", "description": "Fast"}
+		]},
+		{"slug": "gpt-b", "visibility": "list"}
+	]}`))
+
+	got, err := c.Efforts(t.Context(), "gpt-a")
+	if want := []model.Effort{"medium", "low"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("Efforts(gpt-a) = %v, %v; want %v", got, err, want)
+	}
+	if got, err := c.Efforts(t.Context(), "gpt-b"); err != nil || len(got) != 0 {
+		t.Errorf("Efforts(gpt-b) = %v, %v; want none", got, err)
+	}
+	if _, err := c.Efforts(t.Context(), "gpt-gone"); err == nil {
+		t.Error("Efforts of a model the list lacks returned no error")
+	}
+	if _, err := c.ContextWindow(t.Context(), "gpt-a"); err != nil {
+		t.Fatal(err)
 	}
 	if n := len(f.requests()); n != 1 {
 		t.Errorf("sent %d requests for the model list, want 1", n)

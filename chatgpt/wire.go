@@ -18,8 +18,13 @@ type wireRequest struct {
 	Instructions string     `json:"instructions,omitempty"`
 	Input        []any      `json:"input"`
 	Tools        []wireTool `json:"tools,omitempty"`
+	Reasoning    *reasoning `json:"reasoning,omitempty"`
 	Store        bool       `json:"store"`
 	Stream       bool       `json:"stream"`
+}
+
+type reasoning struct {
+	Effort model.Effort `json:"effort"`
 }
 
 type wireTool struct {
@@ -92,11 +97,16 @@ func encodeRequest(req model.Request) ([]byte, error) {
 	for _, t := range req.Tools {
 		tools = append(tools, wireTool{Type: "function", Name: t.Name, Description: t.Description, Parameters: t.Parameters, Strict: true})
 	}
+	var r *reasoning
+	if req.Effort != "" {
+		r = &reasoning{Effort: req.Effort}
+	}
 	return json.Marshal(wireRequest{
 		Model:        req.Model,
 		Instructions: req.Instructions,
 		Input:        input,
 		Tools:        tools,
+		Reasoning:    r,
 		Store:        false,
 		Stream:       true,
 	})

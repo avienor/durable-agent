@@ -8,6 +8,7 @@ import (
 
 type Request struct {
 	Model        string
+	Effort       Effort
 	Instructions string
 	Messages     []HistoryMessage // the whole history, read-only during the turn
 	Tools        []ToolSpec
@@ -16,6 +17,10 @@ type Request struct {
 	// that is a user message. Zero sends no time.
 	Now time.Time
 }
+
+// Effort is how hard a reasoning model thinks before it answers, one of the
+// levels the model lists. Empty leaves the choice to the server.
+type Effort string
 
 // Parameters is a JSON schema for the arguments in strict form: every
 // property required, none added, and an optional one typed as nullable.
