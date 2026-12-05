@@ -716,11 +716,13 @@ func TestContextWindow(t *testing.T) {
 	}
 }
 
+// The list offers ultra, which plan usage answers with HTTP 400.
 func TestEfforts(t *testing.T) {
 	c, f := newFake(t, reply(http.StatusOK, `{"models": [
 		{"slug": "gpt-a", "visibility": "list", "supported_reasoning_levels": [
 			{"effort": "medium", "description": "Balanced"},
-			{"effort": "low", "description": "Fast"}
+			{"effort": "low", "description": "Fast"},
+			{"effort": "ultra", "description": "Maximum reasoning with automatic task delegation"}
 		]},
 		{"slug": "gpt-b", "visibility": "list"}
 	]}`))

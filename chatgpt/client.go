@@ -153,16 +153,23 @@ func (c *Client) ContextWindow(ctx context.Context, slug string) (int, error) {
 	return cmp.Or(m.ContextWindow, defaultContextWindow), nil
 }
 
-// Efforts returns the efforts the model accepts, in the model list's order.
-// A model that does not reason accepts none.
+// The model list offers ultra, but plan usage refuses it with HTTP 400
+// invalid_value (seen on the live API). Its description promises task
+// delegation, and the plan-usage docs reject multi_agent.
+const effortUltra model.Effort = "ultra"
+
+// Efforts returns the efforts the model takes, in the model list's order.
+// A model that does not reason takes none.
 func (c *Client) Efforts(ctx context.Context, slug string) ([]model.Effort, error) {
 	m, err := c.model(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
-	efforts := make([]model.Effort, len(m.Levels))
-	for i, l := range m.Levels {
-		efforts[i] = l.Effort
+	var efforts []model.Effort
+	for _, l := range m.Levels {
+		if l.Effort != effortUltra {
+			efforts = append(efforts, l.Effort)
+		}
 	}
 	return efforts, nil
 }
