@@ -23,7 +23,9 @@ import (
 	"github.com/avienor/durable-agent/tool"
 )
 
-const usage = "usage: durable-agent login | durable-agent logout | durable-agent models | durable-agent chat [-model slug] [-c id] | durable-agent ask [-model slug] [-c id] question | durable-agent show id | durable-agent resume id"
+const usage = "usage: durable-agent login | durable-agent logout | durable-agent models | durable-agent chat [-model slug] [-effort level] [-c id] | durable-agent ask [-model slug] [-effort level] [-c id] question | durable-agent show id | durable-agent resume id"
+
+const effortHelp = "the reasoning effort, one the model lists. Default: the conversation's last, or the model's own"
 
 const defaultModel = "gpt-6.1-sol"
 
@@ -128,6 +130,7 @@ func ask(ctx context.Context, args []string) (err error) {
 	flags := flag.NewFlagSet("ask", flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // the error returned below says it once
 	slug := flags.String("model", "", "the model to ask; durable-agent models lists them. Default: the conversation's last, or "+defaultModel)
+	effort := flags.String("effort", "", effortHelp)
 	conv := flags.String("c", "", "the conversation to continue")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
@@ -146,7 +149,7 @@ func ask(ctx context.Context, args []string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, slugFor, "")
+	c, err := h.Open(id, slugFor, model.Effort(*effort))
 	if err != nil {
 		return err
 	}
@@ -173,6 +176,7 @@ func chat(args []string) (err error) {
 	flags := flag.NewFlagSet("chat", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	slug := flags.String("model", "", "the model to ask; durable-agent models lists them. Default: the conversation's last, or "+defaultModel)
+	effort := flags.String("effort", "", effortHelp)
 	conv := flags.String("c", "", "the conversation to continue")
 	if err := flags.Parse(args); err != nil {
 		return fmt.Errorf("%w\n%s", err, usage)
@@ -190,7 +194,7 @@ func chat(args []string) (err error) {
 		return err
 	}
 	defer h.Close()
-	c, err := h.Open(id, slugFor, "")
+	c, err := h.Open(id, slugFor, model.Effort(*effort))
 	if err != nil {
 		return err
 	}
@@ -426,7 +430,7 @@ func show(arg string) error {
 				break
 			}
 			if text := last.Text(); text != "" {
-				fmt.Printf("assistant (%s): %s\n", last.Model, text)
+				fmt.Printf("assistant (%s): %s\n", asked(last.Model, r.Effort), text)
 			}
 			showCalls(turn.Calls)
 		}
@@ -439,7 +443,7 @@ func show(arg string) error {
 			continue
 		}
 		if ok {
-			fmt.Printf("assistant (%s, %s): %s\n", answer.Model, answer.StopReason, answer.Text())
+			fmt.Printf("assistant (%s, %s): %s\n", asked(answer.Model, r.Effort), answer.StopReason, answer.Text())
 			showCalls(r.Turns[len(r.Turns)-1].Calls)
 		}
 		showCompactions(r, len(r.Turns))
@@ -451,6 +455,14 @@ func show(arg string) error {
 		}
 	}
 	return nil
+}
+
+// asked names a model and, when the run set one, the effort it asked at.
+func asked(slug string, effort model.Effort) string {
+	if effort == "" {
+		return slug
+	}
+	return fmt.Sprintf("%s, %s effort", slug, effort)
 }
 
 // inputText returns an input as the user typed it.
@@ -624,7 +636,7 @@ func harness() (*durable.Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	return durable.Open(dir, c, durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd, ContextWindow: c.ContextWindow})
+	return durable.Open(dir, c, durable.Config{Instructions: instructions, Tools: tool.Coding(), Dir: cwd, ContextWindow: c.ContextWindow, Efforts: c.Efforts})
 }
 
 func client() (*chatgpt.Client, error) {
